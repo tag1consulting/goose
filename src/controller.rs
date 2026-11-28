@@ -1571,7 +1571,7 @@ impl GooseAttack {
         if self.attack_phase == AttackPhase::Idle {
             return Ok(());
         }
-        // The throttle thread reads its rate each tick.
+        // The throttle reads its rate at every claim.
         if let (Some(Some(requests)), Some(rate)) = (
             settings.throttle,
             goose_attack_run_state.throttle_rate.as_ref(),

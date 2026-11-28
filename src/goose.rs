@@ -1339,8 +1339,8 @@ pub struct GooseUser {
     pub config: GooseConfiguration,
     /// Channel to logger.
     pub logger: Option<flume::Sender<Option<GooseLog>>>,
-    /// Channel to throttle.
-    pub throttle: Option<flume::Sender<bool>>,
+    /// The throttle every user of the run shares, with `--throttle-requests`.
+    pub(crate) throttle: Option<crate::throttle::GooseThrottle>,
     /// Normal transactions are optionally throttled,
     /// [`test_start`](../struct.GooseAttack.html#method.test_start) and
     /// [`test_stop`](../struct.GooseAttack.html#method.test_stop) transactions are not.
@@ -2351,15 +2351,15 @@ impl GooseUser {
         let request_name = self.get_request_name(&request);
 
         // If throttle-requests is enabled...
-        if self.is_throttled && self.throttle.is_some() {
-            // ...wait until there's room to add a token to the throttle channel before proceeding.
+        if let (true, Some(throttle)) = (self.is_throttled, self.throttle.as_ref()) {
+            // ...wait for this request's slot before proceeding.
             debug!(
                 "[user {}]: waiting on throttle",
                 self.weighted_users_index + 1
             );
-            // Will result in TransactionError::RequestCanceled if this fails.
-            if let Err(e) = self.throttle.clone().unwrap().send_async(true).await {
-                return Err(Box::new(e.into()));
+            // TransactionError::RequestCanceled once the load test is over.
+            if let Err(stopped) = throttle.wait().await {
+                return Err(Box::new(stopped.into()));
             }
         };
 
