@@ -914,7 +914,7 @@ pub struct TransactionDetail {
 /// [`set_success`](../goose/struct.GooseUser.html#method.set_success) or
 /// [`set_failure`](../goose/struct.GooseUser.html#method.set_failure) so Goose
 /// knows which request is being updated.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct GooseRequestMetric {
     /// How many milliseconds the load test has been running.
     pub elapsed: u64,
@@ -964,6 +964,46 @@ pub struct GooseRequestMetric {
     /// both together. 0 when read from a log written before Goose kept them.
     #[serde(default)]
     pub response_time_fraction_us: u16,
+    /// The microseconds [`coordinated_omission_elapsed`](Self::coordinated_omission_elapsed)'s
+    /// rounded milliseconds are off by, from -999 to 499, so Coordinated Omission Mitigation
+    /// backfills from microseconds. Never written to a log or a report; 0 when only the
+    /// milliseconds are known.
+    #[serde(skip)]
+    coordinated_omission_elapsed_fraction_us: i16,
+    /// The microseconds [`user_cadence`](Self::user_cadence)'s rounded milliseconds are off by,
+    /// as above, so a cadence under a millisecond backfills.
+    #[serde(skip)]
+    user_cadence_fraction_us: i16,
+}
+
+// Written out, not derived, so the request log's raw format keeps its fields: the
+// microsecond values above stay private.
+impl std::fmt::Debug for GooseRequestMetric {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GooseRequestMetric")
+            .field("elapsed", &self.elapsed)
+            .field("scenario_index", &self.scenario_index)
+            .field("scenario_name", &self.scenario_name)
+            .field("transaction_index", &self.transaction_index)
+            .field("transaction_name", &self.transaction_name)
+            .field("raw", &self.raw)
+            .field("name", &self.name)
+            .field("final_url", &self.final_url)
+            .field("redirected", &self.redirected)
+            .field("response_time", &self.response_time)
+            .field("status_code", &self.status_code)
+            .field("success", &self.success)
+            .field("update", &self.update)
+            .field("user", &self.user)
+            .field("error", &self.error)
+            .field(
+                "coordinated_omission_elapsed",
+                &self.coordinated_omission_elapsed,
+            )
+            .field("user_cadence", &self.user_cadence)
+            .field("response_time_fraction_us", &self.response_time_fraction_us)
+            .finish()
+    }
 }
 
 impl GooseRequestMetric {
@@ -993,6 +1033,8 @@ impl GooseRequestMetric {
             coordinated_omission_elapsed: 0,
             user_cadence: 0,
             response_time_fraction_us: 0,
+            coordinated_omission_elapsed_fraction_us: 0,
+            user_cadence_fraction_us: 0,
         }
     }
 
@@ -1012,6 +1054,36 @@ impl GooseRequestMetric {
     pub(crate) fn set_response_micros(&mut self, us: u64) {
         self.response_time = us / 1000;
         self.response_time_fraction_us = (us % 1000) as u16;
+    }
+
+    /// Record the user's expected cadence: [`user_cadence`](Self::user_cadence)
+    /// in milliseconds, rounded, and privately the microseconds they are off by.
+    pub(crate) fn set_user_cadence(&mut self, cadence: Duration) {
+        (self.user_cadence, self.user_cadence_fraction_us) = split_rounded(cadence);
+    }
+
+    /// Record the length of the loop that Coordinated Omission Mitigation
+    /// found too long:
+    /// [`coordinated_omission_elapsed`](Self::coordinated_omission_elapsed)
+    /// in milliseconds, rounded, and privately the microseconds they are off by.
+    pub(crate) fn set_coordinated_omission_elapsed(&mut self, elapsed: Duration) {
+        (
+            self.coordinated_omission_elapsed,
+            self.coordinated_omission_elapsed_fraction_us,
+        ) = split_rounded(elapsed);
+    }
+
+    /// The user's expected cadence in microseconds.
+    pub(crate) fn user_cadence_micros(&self) -> u64 {
+        rounded_micros(self.user_cadence, self.user_cadence_fraction_us)
+    }
+
+    /// The stalled loop's length in microseconds.
+    pub(crate) fn coordinated_omission_elapsed_micros(&self) -> u64 {
+        rounded_micros(
+            self.coordinated_omission_elapsed,
+            self.coordinated_omission_elapsed_fraction_us,
+        )
     }
 
     /// Record how long the request took in whole milliseconds, with no
@@ -1571,6 +1643,35 @@ impl ScenarioMetric {
 /// `duration` in whole microseconds, at most [`u64::MAX`].
 pub(crate) fn duration_micros(duration: Duration) -> u64 {
     duration.as_micros().min(u64::MAX as u128) as u64
+}
+
+/// `duration` as milliseconds rounded to the nearest, and the microseconds
+/// they are off by. 1 millisecond, never 0, for anything from 1 to 499
+/// microseconds, so a value that exists never reads as none.
+fn split_rounded(duration: Duration) -> (u64, i16) {
+    let us = duration_micros(duration);
+    if us == 0 {
+        return (0, 0);
+    }
+    let ms = (us.saturating_add(500) / 1000).max(1);
+    // From -999 (1 µs, 1 ms) to 499; at u64::MAX microseconds the
+    // milliseconds saturate and the rest is dropped.
+    let off = us as i128 - i128::from(ms) * 1000;
+    (ms, off.clamp(-999, 499) as i16)
+}
+
+/// Rounded milliseconds and the microseconds they are off by, as
+/// microseconds.
+fn rounded_micros(ms: u64, off_us: i16) -> u64 {
+    if ms == 0 {
+        return 0;
+    }
+    let us = ms.saturating_mul(1000);
+    if off_us < 0 {
+        us.saturating_sub(u64::from(off_us.unsigned_abs()))
+    } else {
+        us.saturating_add(off_us as u64)
+    }
 }
 
 /// Whole milliseconds and the microseconds past them, as microseconds.
@@ -4268,13 +4369,15 @@ impl MetricsProcessor {
         if request_metric.coordinated_omission_elapsed > 0 {
             // Without a cadence there is nothing to backfill, and the request
             // itself was already counted.
-            if request_metric.user_cadence == 0 {
+            // Microseconds, so a cadence under a millisecond backfills.
+            let cadence = request_metric.user_cadence_micros();
+            if cadence == 0 {
                 return;
             }
+            let stalled = request_metric.coordinated_omission_elapsed_micros();
+            let own_time = request_metric.response_time_micros() as i64;
             let mut co_metric = request_metric.clone();
-            let mut response_time = request_metric.coordinated_omission_elapsed as i64
-                - request_metric.user_cadence as i64
-                - request_metric.response_time as i64;
+            let mut response_time = stalled as i64 - cadence as i64 - own_time;
             // The synthetic requests the loop below records, the count the
             // event reports.
             let mut synthetic_count: u32 = 0;
@@ -4288,11 +4391,8 @@ impl MetricsProcessor {
             });
 
             loop {
-                if response_time > request_metric.response_time as i64 {
-                    // Synthetic times are whole milliseconds, as the
-                    // cadence they come from.
-                    co_metric.response_time = response_time as u64;
-                    co_metric.response_time_fraction_us = 0;
+                if response_time > own_time {
+                    co_metric.set_response_micros(response_time as u64);
                     self.record_request_metric(&co_metric);
                     if let Some(key) = latency_key.as_deref() {
                         let second = (request_metric
@@ -4313,7 +4413,7 @@ impl MetricsProcessor {
                             co_metric.success,
                         );
                     }
-                    response_time -= request_metric.user_cadence as i64;
+                    response_time -= cadence as i64;
                     synthetic_count += 1;
                 } else {
                     break;
@@ -4323,10 +4423,8 @@ impl MetricsProcessor {
             if synthetic_count > 0 {
                 if let Some(co_metrics) = &mut self.metrics.coordinated_omission_metrics {
                     co_metrics.record_co_event(
-                        std::time::Duration::from_millis(request_metric.user_cadence),
-                        std::time::Duration::from_millis(
-                            request_metric.coordinated_omission_elapsed,
-                        ),
+                        std::time::Duration::from_micros(cadence),
+                        std::time::Duration::from_micros(stalled),
                         synthetic_count,
                         request_metric.user,
                         request_metric.scenario_name.to_string(),
@@ -6965,12 +7063,14 @@ mod test {
         }
     }
 
-    /// The microsecond fractions fit in padding, so a request metric is no
-    /// larger than before them, and a channel message stays small.
+    /// The response time fraction fits in padding; the two coordinated
+    /// omission fractions take 8 bytes more, as a request metric is only held
+    /// one per user and on its way to the processor. A channel message stays
+    /// small.
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn metric_sizes_stay_small() {
-        assert_eq!(std::mem::size_of::<GooseRequestMetric>(), 272);
+        assert_eq!(std::mem::size_of::<GooseRequestMetric>(), 280);
         assert_eq!(std::mem::size_of::<TransactionMetric>(), 64);
         assert!(std::mem::size_of::<GooseMetric>() <= 120);
     }

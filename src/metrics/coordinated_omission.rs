@@ -125,7 +125,8 @@ impl CoordinatedOmissionMetrics {
 
     /// Calculate the severity of a CO event based on the duration ratio.
     fn calculate_severity(expected: Duration, actual: Duration) -> CoSeverity {
-        let ratio = actual.as_millis() as f64 / expected.as_millis() as f64;
+        // Seconds as f64, so a cadence under a millisecond keeps its ratio.
+        let ratio = actual.as_secs_f64() / expected.as_secs_f64();
 
         match ratio {
             r if r < 2.0 => CoSeverity::Minor, // Shouldn't happen, but handle edge case
