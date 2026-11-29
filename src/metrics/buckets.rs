@@ -125,11 +125,11 @@ static FLOORS: [u64; INDEXES] = {
 /// middle, at most 1/128 (0.78%) off any time it holds. A user's batch fills
 /// a list with a few dozen buckets a second, in the order its times came,
 /// which every merge takes, and the metrics processor merges it into the
-/// whole run's. Every other list is sorted, fastest first, until it holds
-/// [`PLACED_FROM`] buckets; then it becomes an array of counts indexed by
-/// [`bucket_index`], so a merge adds to a bucket without searching or
-/// shifting. Either way it iterates, compares and serializes the same: as a
-/// JSON object of bucket to count, as a `BTreeMap` would.
+/// whole run's. Every other list is sorted, fastest first, until it holds 32
+/// buckets; then it becomes an array of counts indexed by bucket, so a merge
+/// adds to a bucket without searching or shifting. Either way it iterates,
+/// compares and serializes the same: as a JSON object of bucket to count, as a
+/// `BTreeMap` would.
 #[derive(Debug, Clone, Default)]
 pub struct TimeBuckets {
     /// A batch, or a sorted list shorter than [`PLACED_FROM`]; empty once
