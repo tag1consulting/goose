@@ -1226,14 +1226,6 @@ impl GooseDebug {
     }
 }
 
-/// How many loops' plain mean seeds the moving average `--co-mitigation average` expects: the
-/// loops before mitigation starts.
-const CO_AVERAGE_SEED_LOOPS: u64 = 4;
-/// Each loop moves the average 1/16 of the way to its own length. A user then follows a lasting
-/// change of speed within a few dozen loops (a step to 5 times slower stops reading as a stall
-/// after 8), while one stall moves the average by only 1/16 of its length.
-const CO_AVERAGE_WEIGHT: u32 = 16;
-
 /// Used internally by Coordinated Omission Mitigation, tracks the cadence between when the same request
 /// is made as Goose loops through a Scenario. Times are [`std::time::Duration`]s measured from
 /// [`std::time::Instant`]s, so a loop under a millisecond keeps its length.
@@ -1250,8 +1242,7 @@ struct GooseRequestCadence {
     minimum_cadence: Option<std::time::Duration>,
     /// The maximum time taken to loop through all Transactions.
     maximum_cadence: std::time::Duration,
-    /// Moving average of the time taken to loop through all Transactions, seeded with the
-    /// mean of the first loops.
+    /// Average amount of time taken to loop through all Transactions.
     average_cadence: std::time::Duration,
     /// Total amount of time spent processing Transactions.
     total_elapsed: std::time::Duration,
@@ -2691,23 +2682,11 @@ impl GooseUser {
             self.request_cadence.counter += 1;
             self.request_cadence.total_elapsed += elapsed;
             self.request_cadence.last_time = now;
-            // Average's expected cadence is the average of the loops before this one.
-            let previous_average = self.request_cadence.average_cadence;
-            self.request_cadence.average_cadence =
-                if self.request_cadence.counter <= CO_AVERAGE_SEED_LOOPS {
-                    // Seeded with the mean of the first loops.
-                    std::time::Duration::from_nanos(
-                        (self.request_cadence.total_elapsed.as_nanos()
-                            / u128::from(self.request_cadence.counter))
-                        .min(u128::from(u64::MAX)) as u64,
-                    )
-                } else if elapsed >= previous_average {
-                    // Then a moving average: each loop moves it 1/CO_AVERAGE_WEIGHT of the
-                    // way, so it follows a server whose speed changes.
-                    previous_average + (elapsed - previous_average) / CO_AVERAGE_WEIGHT
-                } else {
-                    previous_average - (previous_average - elapsed) / CO_AVERAGE_WEIGHT
-                };
+            self.request_cadence.average_cadence = std::time::Duration::from_nanos(
+                (self.request_cadence.total_elapsed.as_nanos()
+                    / u128::from(self.request_cadence.counter))
+                .min(u128::from(u64::MAX)) as u64,
+            );
 
             if self.request_cadence.counter > 3 {
                 if self.request_cadence.coordinated_omission_counter < 0 {
@@ -2716,10 +2695,10 @@ impl GooseUser {
                 }
                 // Calculate the expected cadence for this Transaction request.
                 let cadence = match co_mitigation {
-                    // Expected cadence is the moving average of the loops before this one,
-                    // so a stall does not raise the cadence it is measured and backfilled
-                    // against.
-                    GooseCoordinatedOmissionMitigation::Average => previous_average,
+                    // Expected cadence is the average time between requests.
+                    GooseCoordinatedOmissionMitigation::Average => {
+                        self.request_cadence.average_cadence
+                    }
                     // Expected cadence is the maximum time between requests.
                     GooseCoordinatedOmissionMitigation::Maximum => {
                         self.request_cadence.maximum_cadence
@@ -6139,17 +6118,12 @@ mod tests {
         processor.process_request_metric_for_test(&request);
         processor.process_request_metric_for_test(&copy);
 
-        // Expected: t_k = E - k*c - r while t_k > r, in microseconds as Goose
-        // backfills, in second (s - t_k) / 1000 with t_k in whole milliseconds.
-        let (stall_us, cadence_us) = (
-            copy.coordinated_omission_elapsed_micros(),
-            copy.user_cadence_micros(),
-        );
-        let r = request.response_time_micros();
+        // Expected: t_k = E - k*c - r while t_k > r, in second (s - t_k) / 1000.
+        let r = request.response_time;
         let mut expected: HashMap<usize, u64> = HashMap::new();
         let mut k = 1;
-        while stall_us as i64 - (k * cadence_us) as i64 - r as i64 > r as i64 {
-            let t = (stall_us - k * cadence_us - r) / 1000;
+        while stall as i64 - (k * cadence) as i64 - r as i64 > r as i64 {
+            let t = stall - k * cadence - r;
             assert!(s - t >= s.saturating_sub(stall) && s - t <= s);
             *expected.entry(((s - t) / 1000) as usize).or_default() += 1;
             k += 1;
@@ -6359,34 +6333,6 @@ mod tests {
                 assert_eq!(request.user_cadence, 3, "loop {i}");
             }
         }
-    }
-
-    /// After a lasting step from 1 ms to 5 ms loops, Average follows the new
-    /// speed: it stops reporting stalls within 64 loops.
-    #[tokio::test]
-    async fn average_follows_a_step_in_speed() {
-        let (mut user, _configuration, rx) =
-            cadence_user(GooseCoordinatedOmissionMitigation::Average);
-        let fast = std::time::Duration::from_millis(1);
-        let slow = std::time::Duration::from_millis(5);
-        for _ in 0..1_000 {
-            let (_request, copy) = cadence_loop(&mut user, &rx, fast, fast).await;
-            assert!(copy.is_none());
-        }
-        // The copy for a loop comes with the request of the loop after it.
-        let mut flagged = Vec::new();
-        for i in 0..200 {
-            let (_request, copy) = cadence_loop(&mut user, &rx, slow, slow).await;
-            if copy.is_some() {
-                flagged.push(i);
-            }
-        }
-        assert!(!flagged.is_empty(), "the step itself reads as a stall");
-        assert!(
-            flagged.iter().all(|&i| i < 64),
-            "stalls reported at slow loops {:?}",
-            flagged
-        );
     }
 
     /// A loop under a millisecond is a minimum like any other: it does not
