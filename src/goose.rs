@@ -6137,6 +6137,239 @@ mod tests {
         }
     }
 
+    // --- Coordinated omission cadence in microseconds ---
+
+    /// A user with mitigation `mode`, whose metrics land on the returned channel.
+    fn cadence_user(
+        mode: GooseCoordinatedOmissionMitigation,
+    ) -> (GooseUser, GooseConfiguration, flume::Receiver<GooseMetric>) {
+        let mut configuration = GooseConfiguration::parse_args_default(&[] as &[&str]).unwrap();
+        configuration.co_mitigation = Some(mode);
+        let mut user =
+            GooseUser::single("http://localhost:8080".parse().unwrap(), &configuration).unwrap();
+        let (tx, rx) = flume::unbounded();
+        user.metrics_channel = Some(tx);
+        (user, configuration, rx)
+    }
+
+    /// One loop through the scenario that took `loop_time` (simulated: the
+    /// user's last loop is moved back by it, no real sleep), then one request
+    /// that took `response_time`. Returns the request's metric and the
+    /// coordinated omission copy, if mitigation sent one.
+    async fn cadence_loop(
+        user: &mut GooseUser,
+        rx: &flume::Receiver<GooseMetric>,
+        loop_time: std::time::Duration,
+        response_time: std::time::Duration,
+    ) -> (GooseRequestMetric, Option<GooseRequestMetric>) {
+        user.request_cadence.last_time = std::time::Instant::now() - loop_time;
+        user.update_request_cadence(0).await;
+        user.record_custom_request_duration("CUSTOM", "/x", response_time, true, Some(200), None)
+            .await
+            .unwrap();
+        user.flush_pending_request().unwrap();
+        let mut request = None;
+        let mut copy = None;
+        while let Ok(metric) = rx.try_recv() {
+            let metric = match metric {
+                GooseMetric::Request(metric) => *metric,
+                other => panic!("expected a request metric, got {:?}", other),
+            };
+            if metric.coordinated_omission_elapsed > 0 {
+                copy = Some(metric);
+            } else {
+                request = Some(metric);
+            }
+        }
+        (request.expect("the request's metric"), copy)
+    }
+
+    /// A metrics processor recording coordinated omission metrics for `mode`.
+    fn cadence_processor(
+        configuration: &GooseConfiguration,
+        mode: GooseCoordinatedOmissionMitigation,
+    ) -> crate::metrics::MetricsProcessor {
+        let (_metrics_tx, metrics_rx) = flume::unbounded();
+        let (_cmd_tx, cmd_rx) = flume::unbounded();
+        let mut metrics = crate::metrics::GooseMetrics::default();
+        metrics.coordinated_omission_metrics =
+            Some(crate::metrics::CoordinatedOmissionMetrics::new(mode));
+        crate::metrics::MetricsProcessor::new(
+            metrics_rx,
+            cmd_rx,
+            metrics,
+            crate::graph::GraphData::for_metrics_processor(
+                configuration.records_latency_series(),
+                configuration.records_synthetic_latency(),
+                configuration.records_latency_columns(),
+            ),
+            configuration.clone(),
+            Vec::new(),
+            crate::config::GooseDefaults::default(),
+            Arc::new(std::sync::Mutex::new(HashMap::new())),
+            None,
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            false,
+        )
+    }
+
+    /// The events and synthetic requests the processor recorded.
+    fn cadence_events(processor: &crate::metrics::MetricsProcessor) -> (usize, u64) {
+        let co = processor
+            .metrics_for_test()
+            .coordinated_omission_metrics
+            .as_ref()
+            .expect("coordinated omission metrics");
+        (co.co_events.len(), co.synthetic_requests)
+    }
+
+    /// A user whose loop takes 300 µs, stalled once for 20 ms: one event, and
+    /// about 20 ms ÷ 300 µs synthetic requests backfilled.
+    #[tokio::test]
+    async fn sub_millisecond_cadence_backfills_one_stall() {
+        let mode = GooseCoordinatedOmissionMitigation::Average;
+        let (mut user, configuration, rx) = cadence_user(mode.clone());
+        let mut processor = cadence_processor(&configuration, mode);
+        let fast = std::time::Duration::from_micros(300);
+        let stall = std::time::Duration::from_millis(20);
+        let mut copies = 0;
+        for i in 0..10_101 {
+            // The 10,001st loop is the stall; the request after it ends it.
+            let loop_time = if i == 10_000 { stall } else { fast };
+            let (request, copy) = cadence_loop(&mut user, &rx, loop_time, fast).await;
+            processor.process_request_metric_for_test(&request);
+            if let Some(copy) = copy {
+                copies += 1;
+                processor.process_request_metric_for_test(&copy);
+            }
+        }
+        let (events, synthetic) = cadence_events(&processor);
+        assert_eq!((copies, events), (1, 1), "synthetic {synthetic}");
+        // 20 ms ÷ 300 µs, within 5%.
+        let expected = stall.as_secs_f64() / fast.as_secs_f64();
+        let error = (synthetic as f64 - expected).abs() / expected;
+        assert!(
+            error <= 0.05,
+            "synthetic {}, expected {:.1}",
+            synthetic,
+            expected
+        );
+    }
+
+    /// The same user with loops from 300 to 900 µs and no stall: no event,
+    /// and every request carries the cadence it was measured against, never
+    /// 0 milliseconds.
+    #[tokio::test]
+    async fn sub_millisecond_jitter_is_not_a_stall() {
+        let mode = GooseCoordinatedOmissionMitigation::Average;
+        let (mut user, configuration, rx) = cadence_user(mode.clone());
+        let mut processor = cadence_processor(&configuration, mode);
+        // A fixed pseudo random sequence from 300 to 900 µs.
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut copies = 0;
+        for i in 0..10_000 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let jitter = std::time::Duration::from_micros(300 + (state >> 33) % 601);
+            let (request, copy) = cadence_loop(&mut user, &rx, jitter, jitter).await;
+            if i >= 4 {
+                assert!(request.user_cadence >= 1, "loop {}: {:?}", i, request);
+            }
+            processor.process_request_metric_for_test(&request);
+            if let Some(copy) = copy {
+                copies += 1;
+                processor.process_request_metric_for_test(&copy);
+            }
+        }
+        assert_eq!((copies, cadence_events(&processor)), (0, (0, 0)));
+    }
+
+    /// The first loop sets both the minimum and the maximum: with loops
+    /// getting faster, Maximum expects the first, slowest, loop and finds no
+    /// stall.
+    #[tokio::test]
+    async fn first_loop_sets_minimum_and_maximum() {
+        let (mut user, _configuration, rx) =
+            cadence_user(GooseCoordinatedOmissionMitigation::Maximum);
+        let mut copies = 0;
+        for (i, ms) in [10, 8, 6, 4, 3].iter().copied().enumerate() {
+            let time = std::time::Duration::from_millis(ms);
+            let (request, copy) = cadence_loop(&mut user, &rx, time, time).await;
+            if i >= 3 {
+                assert_eq!(request.user_cadence, 10, "loop {i}");
+            }
+            copies += usize::from(copy.is_some());
+        }
+        assert_eq!(copies, 0);
+
+        // Getting slower, Minimum expects the first, fastest, loop.
+        let (mut user, _configuration, rx) =
+            cadence_user(GooseCoordinatedOmissionMitigation::Minimum);
+        for (i, ms) in [3, 4, 6, 8, 5].iter().copied().enumerate() {
+            let time = std::time::Duration::from_millis(ms);
+            let (request, _copy) = cadence_loop(&mut user, &rx, time, time).await;
+            if i >= 3 {
+                assert_eq!(request.user_cadence, 3, "loop {i}");
+            }
+        }
+    }
+
+    /// After a lasting step from 1 ms to 5 ms loops, Average follows the new
+    /// speed: it stops reporting stalls within 64 loops.
+    #[tokio::test]
+    async fn average_follows_a_step_in_speed() {
+        let (mut user, _configuration, rx) =
+            cadence_user(GooseCoordinatedOmissionMitigation::Average);
+        let fast = std::time::Duration::from_millis(1);
+        let slow = std::time::Duration::from_millis(5);
+        for _ in 0..1_000 {
+            let (_request, copy) = cadence_loop(&mut user, &rx, fast, fast).await;
+            assert!(copy.is_none());
+        }
+        // The copy for a loop comes with the request of the loop after it.
+        let mut flagged = Vec::new();
+        for i in 0..200 {
+            let (_request, copy) = cadence_loop(&mut user, &rx, slow, slow).await;
+            if copy.is_some() {
+                flagged.push(i);
+            }
+        }
+        assert!(!flagged.is_empty(), "the step itself reads as a stall");
+        assert!(
+            flagged.iter().all(|&i| i < 64),
+            "stalls reported at slow loops {:?}",
+            flagged
+        );
+    }
+
+    /// A loop under a millisecond is a minimum like any other: it does not
+    /// reset Minimum's expected cadence, so the slow loop after it is a stall.
+    #[tokio::test]
+    async fn sub_millisecond_loop_keeps_the_minimum() {
+        let mode = GooseCoordinatedOmissionMitigation::Minimum;
+        let (mut user, configuration, rx) = cadence_user(mode.clone());
+        let mut processor = cadence_processor(&configuration, mode);
+        let mut copies = Vec::new();
+        for us in [2_000, 2_000, 2_000, 2_000, 500, 6_000] {
+            let time = std::time::Duration::from_micros(us);
+            // Each request is quick: the copy comes with the request after the
+            // slow loop.
+            let quick = std::time::Duration::from_micros(500);
+            let (request, copy) = cadence_loop(&mut user, &rx, time, quick).await;
+            processor.process_request_metric_for_test(&request);
+            if let Some(copy) = copy {
+                processor.process_request_metric_for_test(&copy);
+                copies.push(copy);
+            }
+        }
+        // Only the 6 ms loop, 12 times the 500 µs minimum, is a stall.
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_eq!(copies[0].coordinated_omission_elapsed, 6);
+        assert_eq!(copies[0].user_cadence, 1);
+        assert_eq!(cadence_events(&processor).0, 1);
+    }
+
     // --- One recording per request, batches within one second (#713) ---
 
     /// One request of a seeded run: the user that sent it, its name, when it
