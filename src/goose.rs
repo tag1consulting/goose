@@ -6335,6 +6335,34 @@ mod tests {
         }
     }
 
+    /// After a lasting step from 1 ms to 5 ms loops, Average follows the new
+    /// speed: it stops reporting stalls within 64 loops.
+    #[tokio::test]
+    async fn average_follows_a_step_in_speed() {
+        let (mut user, _configuration, rx) =
+            cadence_user(GooseCoordinatedOmissionMitigation::Average);
+        let fast = std::time::Duration::from_millis(1);
+        let slow = std::time::Duration::from_millis(5);
+        for _ in 0..1_000 {
+            let (_request, copy) = cadence_loop(&mut user, &rx, fast, fast).await;
+            assert!(copy.is_none());
+        }
+        // The copy for a loop comes with the request of the loop after it.
+        let mut flagged = Vec::new();
+        for i in 0..200 {
+            let (_request, copy) = cadence_loop(&mut user, &rx, slow, slow).await;
+            if copy.is_some() {
+                flagged.push(i);
+            }
+        }
+        assert!(!flagged.is_empty(), "the step itself reads as a stall");
+        assert!(
+            flagged.iter().all(|&i| i < 64),
+            "stalls reported at slow loops {:?}",
+            flagged
+        );
+    }
+
     /// A loop under a millisecond is a minimum like any other: it does not
     /// reset Minimum's expected cadence, so the slow loop after it is a stall.
     #[tokio::test]
