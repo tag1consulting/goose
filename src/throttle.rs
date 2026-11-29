@@ -10,13 +10,13 @@
 //! The burst tolerance is one second of the rate in force when a slot is
 //! claimed: after a quiet spell users may send that many requests at once,
 //! and no more. At the start the arrival time is now, so at most one request
-//! goes at once. A changed rate takes effect on the next claim: it moves the
-//! slots already handed out to the new rate, and wakes the users waiting for
-//! them to move theirs.
+//! goes at once. A changed rate ([`GooseThrottle::set_rate`]) takes effect at
+//! once: it moves the slots already handed out to the new rate, and wakes the
+//! users waiting for them to move theirs.
 
 use std::convert::TryFrom;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 use tokio::time::{self, Instant};
 
@@ -29,11 +29,6 @@ pub(crate) const MAX_THROTTLE: usize = 1_000_000;
 
 /// Nanoseconds in a second.
 const NANOS: u64 = 1_000_000_000;
-
-/// The live throttle's rate, in requests a second, which the main loop
-/// changes while the run goes on (from a Controller, the dashboard or a
-/// Gaggle manager). The throttle reads it at every claim.
-pub(crate) type ThrottleRate = Arc<AtomicUsize>;
 
 /// The throttle every user of a run shares: cheap to clone, as each clone is
 /// one reference to the same state.
@@ -49,11 +44,14 @@ struct Shared {
     /// The theoretical arrival time of the next request, in nanoseconds
     /// since `start`.
     arrival: AtomicU64,
-    /// The live rate.
-    rate: ThrottleRate,
-    /// The rate `arrival` was last moved on at. A claim that finds the live
-    /// rate differs rescales the slots already handed out to the new rate.
-    applied: AtomicUsize,
+    /// The live rate, in requests a second. Claims read it with no lock;
+    /// only [`GooseThrottle::set_rate`] writes it.
+    rate: AtomicUsize,
+    /// Held by [`GooseThrottle::set_rate`] while it stores a new rate and
+    /// moves `arrival` from the old rate to it, so two changes never move
+    /// `arrival` from a rate the other already replaced. Claims never take
+    /// it.
+    changing: Mutex<()>,
     /// Set when the load test is over: every claim from then on is refused.
     stopped: AtomicBool,
     /// Wakes every user sleeping until its slot: when the load test is over,
@@ -82,8 +80,8 @@ pub(crate) fn start(rate: usize) -> GooseThrottle {
         shared: Arc::new(Shared {
             start: Instant::now(),
             arrival: AtomicU64::new(0),
-            rate: Arc::new(AtomicUsize::new(rate)),
-            applied: AtomicUsize::new(rate),
+            rate: AtomicUsize::new(rate),
+            changing: Mutex::new(()),
             stopped: AtomicBool::new(false),
             wake: Notify::new(),
         }),
@@ -100,10 +98,56 @@ fn rescale(at: u64, now: u64, from: usize, to: usize) -> u64 {
     now.saturating_add(u64::try_from(ahead).unwrap_or(u64::MAX))
 }
 
+/// A rate as the throttle uses it: never 0, as the command line, the
+/// Controllers and the dashboard refuse it and 0 here would mean no
+/// throttle at all, and at most one request a nanosecond.
+fn in_range(rate: usize) -> usize {
+    rate.clamp(1, NANOS as usize)
+}
+
+/// The slot a claim at `now` gets when the arrival time is `arrival` and the
+/// rate `rate`, and the arrival time after it. The slot is the arrival time,
+/// or as far back as one second of the rate allows, whichever is later; the
+/// arrival time moves on one interval of the rate from there.
+fn next_slot(arrival: u64, now: u64, rate: usize) -> (u64, u64) {
+    let rate64 = rate as u64;
+    let interval = NANOS / rate64;
+    // One second of the rate at once: this slot and `rate - 1` more.
+    let tolerance = interval * (rate64 - 1);
+    let slot = arrival.max(now.saturating_sub(tolerance));
+    (slot, slot + interval)
+}
+
 impl GooseThrottle {
-    /// The live rate, shared with whatever changes it while the run goes on.
-    pub(crate) fn rate(&self) -> ThrottleRate {
-        self.shared.rate.clone()
+    /// Changes the rate to `rate` requests a second, at once: the slots
+    /// already handed out move to the new rate, and every user waiting for
+    /// one wakes to move its own. The Controllers, the dashboard and a Gaggle
+    /// worker's manager change the rate only through here.
+    pub(crate) fn set_rate(&self, rate: usize) {
+        let shared = &*self.shared;
+        let rate = in_range(rate);
+        {
+            let _changing = shared
+                .changing
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let old = shared.rate.load(Ordering::Relaxed);
+            if old == rate {
+                return;
+            }
+            shared.rate.store(rate, Ordering::Release);
+            let now = self.now();
+            let mut at = shared.arrival.load(Ordering::Relaxed);
+            while let Err(actual) = shared.arrival.compare_exchange_weak(
+                at,
+                rescale(at, now, old, rate),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                at = actual;
+            }
+        }
+        shared.wake.notify_waiters();
     }
 
     /// Nanoseconds since the start.
@@ -111,12 +155,12 @@ impl GooseThrottle {
         self.shared.start.elapsed().as_nanos() as u64
     }
 
-    /// Claims the next slot and returns once it comes, with the time the
-    /// throttle released it: its slot, or now if the slot has passed. The
-    /// user wakes then, or as soon after as the runtime's timer, which counts
-    /// whole milliseconds, fires. When the load test is over, or ends while
-    /// the user waits, returns `Stopped` at once.
-    pub(crate) async fn wait(&self) -> Result<Instant, Stopped> {
+    /// Claims the next slot and returns once it comes: at its slot, or at
+    /// once if the slot has passed. The user wakes then, or as soon after as
+    /// the runtime's timer, which counts whole milliseconds, fires. When the
+    /// load test is over, or ends while the user waits, returns `Stopped` at
+    /// once.
+    pub(crate) async fn wait(&self) -> Result<(), Stopped> {
         let shared = &*self.shared;
         let mut claimed = None;
         loop {
@@ -130,22 +174,24 @@ impl GooseThrottle {
             }
             let now = self.now();
             let (slot, rate) = match claimed {
-                None => self
-                    .claim(now, false)
-                    .expect("a claim that may wait is never refused"),
+                None => self.claim(now),
                 // Woken while waiting: the slot follows a changed rate.
                 Some((slot, rate)) => {
-                    let applied = shared.applied.load(Ordering::Acquire);
-                    (rescale(slot, now, rate, applied), applied)
+                    let live = in_range(shared.rate.load(Ordering::Acquire));
+                    (rescale(slot, now, rate, live), live)
                 }
             };
             if slot <= now {
-                return Ok(shared.start + time::Duration::from_nanos(now));
+                #[cfg(test)]
+                tests::released(shared.start + time::Duration::from_nanos(now));
+                return Ok(());
             }
             claimed = Some((slot, rate));
             tokio::select! {
                 _ = time::sleep_until(shared.start + time::Duration::from_nanos(slot)) => {
-                    return Ok(shared.start + time::Duration::from_nanos(slot));
+                    #[cfg(test)]
+                    tests::released(shared.start + time::Duration::from_nanos(slot));
+                    return Ok(());
                 }
                 _ = &mut woken => {}
             }
@@ -153,53 +199,22 @@ impl GooseThrottle {
     }
 
     /// Claims the next slot at `now`, nanoseconds since the start, and
-    /// returns it with the rate it was claimed at. The slot is the arrival
-    /// time, or as far back as one second of the live rate allows, whichever
-    /// is later; the arrival time moves on one interval of the rate from
-    /// there. With `at_once`, a slot still to come is not taken: `None`.
-    fn claim(&self, now: u64, at_once: bool) -> Option<(u64, usize)> {
+    /// returns it with the rate it was claimed at.
+    fn claim(&self, now: u64) -> (u64, usize) {
         let shared = &*self.shared;
-        // The rate is never 0: the command line, the Controllers and the
-        // dashboard refuse it, and 0 here would mean no throttle at all.
-        let rate = shared.rate.load(Ordering::Relaxed).clamp(1, NANOS as usize);
-        // The first claim at a new rate moves the slots handed out at the old
-        // one, so a change takes effect at once, and wakes the users waiting
-        // for them to move theirs.
-        let applied = shared.applied.load(Ordering::Acquire);
-        if applied != rate
-            && shared
-                .applied
-                .compare_exchange(applied, rate, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        {
-            let mut at = shared.arrival.load(Ordering::Relaxed);
-            while let Err(actual) = shared.arrival.compare_exchange_weak(
-                at,
-                rescale(at, now, applied, rate),
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                at = actual;
-            }
-            shared.wake.notify_waiters();
-        }
-        let rate64 = rate as u64;
-        let interval = NANOS / rate64;
-        // One second of the rate at once: this slot and `rate - 1` more.
-        let tolerance = interval * (rate64 - 1);
         let mut current = shared.arrival.load(Ordering::Relaxed);
         loop {
-            let slot = current.max(now.saturating_sub(tolerance));
-            if at_once && slot > now {
-                return None;
-            }
+            // Read again on every try: a try that lost to a rate change
+            // claims at the new rate.
+            let rate = in_range(shared.rate.load(Ordering::Relaxed));
+            let (slot, next) = next_slot(current, now, rate);
             match shared.arrival.compare_exchange_weak(
                 current,
-                slot + interval,
+                next,
                 Ordering::Relaxed,
                 Ordering::Relaxed,
             ) {
-                Ok(_) => return Some((slot, rate)),
+                Ok(_) => return (slot, rate),
                 Err(actual) => current = actual,
             }
         }
@@ -213,15 +228,59 @@ impl GooseThrottle {
         self.shared.wake.notify_waiters();
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    tokio::task_local! {
+        /// When the throttle released the last request this task waited
+        /// for, set by `wait` in tests.
+        static RELEASED: std::cell::Cell<Option<Instant>>;
+    }
+
+    /// Called by `wait` as it returns a slot: records when the throttle
+    /// released it, its slot or now if the slot had passed, for the task
+    /// waiting, if it runs inside `RELEASED.scope`.
+    pub(super) fn released(at: Instant) {
+        let _ = RELEASED.try_with(|released| released.set(Some(at)));
+    }
+
+    /// `wait`, and when the throttle released the request. Runs only inside
+    /// `RELEASED.scope`.
+    async fn wait_released(throttle: &GooseThrottle) -> Result<Instant, Stopped> {
+        throttle.wait().await?;
+        Ok(RELEASED
+            .with(|released| released.take())
+            .expect("wait records its release"))
+    }
+
+    /// Claims the next slot only if it has come, without waiting.
+    fn try_claim(throttle: &GooseThrottle) -> bool {
+        let shared = &*throttle.shared;
+        let now = throttle.now();
+        let mut current = shared.arrival.load(Ordering::Relaxed);
+        loop {
+            let rate = in_range(shared.rate.load(Ordering::Relaxed));
+            let (slot, next) = next_slot(current, now, rate);
+            if slot > now {
+                return false;
+            }
+            match shared.arrival.compare_exchange_weak(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
     /// How many slots users get at once, without waiting: the burst.
     fn burst(throttle: &GooseThrottle) -> usize {
         let mut sent = 0;
-        while throttle.claim(throttle.now(), true).is_some() {
+        while try_claim(throttle) {
             sent += 1;
         }
         sent
@@ -267,11 +326,11 @@ mod tests {
         let test = async {
             let throttle = start(100);
             burst(&throttle);
-            throttle.rate().store(400, Ordering::Relaxed);
+            throttle.set_rate(400);
             tokio::time::sleep(QUIET).await;
             assert_eq!(burst(&throttle), 400, "a burst at 400 a second");
             tokio::time::sleep(QUIET).await;
-            throttle.rate().store(50, Ordering::Relaxed);
+            throttle.set_rate(50);
             tokio::time::sleep(QUIET).await;
             assert_eq!(burst(&throttle), 50, "a burst at 50 a second");
             throttle.stop();
@@ -288,7 +347,7 @@ mod tests {
         let test = async {
             let throttle = start(1);
             burst(&throttle);
-            throttle.rate().store(1_000, Ordering::Relaxed);
+            throttle.set_rate(1_000);
             near(
                 "sent over 2 s at 1,000 a second",
                 sent_over(&throttle, 2.0).await,
@@ -338,13 +397,13 @@ mod tests {
         (0..users)
             .map(|_| {
                 let throttle = throttle.clone();
-                tokio::spawn(async move {
+                tokio::spawn(RELEASED.scope(std::cell::Cell::new(None), async move {
                     let mut released = Vec::new();
-                    while let Ok(released_at) = throttle.wait().await {
+                    while let Ok(released_at) = wait_released(&throttle).await {
                         released.push((released_at, Instant::now()));
                     }
                     released
-                })
+                }))
             })
             .collect()
     }
@@ -488,7 +547,8 @@ mod tests {
 
     /// Users already waiting for slots at a low rate follow a raised one:
     /// 100 users waiting at 1 a second, with slots up to 100 s away, are all
-    /// released within half a second of the rate going to 1,000 a second.
+    /// released within half a second of the rate going to 1,000 a second,
+    /// with no claim after the change: `set_rate` moves their slots itself.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn users_waiting_follow_a_raised_rate() {
         let test = async {
@@ -501,9 +561,7 @@ mod tests {
                 .collect();
             time::sleep(time::Duration::from_millis(200)).await;
             let raised = Instant::now();
-            throttle.rate().store(1_000, Ordering::Relaxed);
-            // The change takes effect on the next claim.
-            let _ = throttle.wait().await;
+            throttle.set_rate(1_000);
             for user in waiting {
                 let at = user.await.unwrap().expect("released, not canceled");
                 assert!(
@@ -513,6 +571,54 @@ mod tests {
                 );
             }
             throttle.stop();
+        };
+        tokio::time::timeout(time::Duration::from_secs(30), test)
+            .await
+            .expect("within 30 seconds");
+    }
+
+    /// Rate changes racing claims leave the throttle at the last rate: one task
+    /// switches the rate between 1,000 and 4,000 a second as fast as it can
+    /// for 2 s while 100 users claim, then sets 2,000, and over the next
+    /// second the users get within 5% of 2,000.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn rate_changes_racing_claims_end_at_the_last_rate() {
+        let test = async {
+            let throttle = start(1_000);
+            let users = users_waiting(&throttle, 100);
+            let changing = throttle.clone();
+            let changes = tokio::spawn(async move {
+                let end = Instant::now() + time::Duration::from_secs(2);
+                let mut changes = 0_usize;
+                while Instant::now() < end {
+                    changing.set_rate([4_000, 1_000][changes & 1]);
+                    changes += 1;
+                    tokio::task::yield_now().await;
+                }
+                changes
+            });
+            let changes = changes.await.unwrap();
+            let from = Instant::now();
+            throttle.set_rate(2_000);
+            let to = from + time::Duration::from_secs(1);
+            time::sleep_until(to + time::Duration::from_millis(100)).await;
+            throttle.stop();
+            let mut count = 0;
+            for user in users {
+                count += user
+                    .await
+                    .unwrap()
+                    .iter()
+                    .filter(|(_, woke)| *woke >= from && *woke < to)
+                    .count();
+            }
+            println!("{changes} rate changes in 2 s, then {count} requests in 1 s at 2,000");
+            near(
+                "held over 1 s at 2,000 a second after racing changes",
+                count,
+                2_000,
+                5,
+            );
         };
         tokio::time::timeout(time::Duration::from_secs(30), test)
             .await

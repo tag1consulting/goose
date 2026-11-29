@@ -688,11 +688,9 @@ struct GooseAttackRunState {
     /// to logger thread, if enabled.
     all_threads_logger_tx: GooseLoggerTx,
     /// The throttle every [`GooseUser`](./goose/struct.GooseUser.html) shares, if
-    /// enabled.
+    /// enabled. A Controller, the dashboard or a Gaggle manager changes its
+    /// rate while the run goes on, through `GooseThrottle::set_rate`.
     throttle: Option<throttle::GooseThrottle>,
-    /// The throttle's rate, which a Controller or the dashboard
-    /// changes while the run goes on, if enabled.
-    throttle_rate: Option<throttle::ThrottleRate>,
     /// The throttle the run started with, 0 without one: a running throttle
     /// changes only its rate.
     throttle_started: usize,
@@ -2917,7 +2915,6 @@ impl GooseAttack {
             logger_handle: None,
             all_threads_logger_tx: None,
             throttle: None,
-            throttle_rate: None,
             throttle_started: 0,
             controller_channel_rx,
             dashboard_control_rx,
@@ -4223,7 +4220,6 @@ impl GooseAttack {
         } else {
             self.setup_throttle()
         };
-        goose_attack_run_state.throttle_rate = throttle.as_ref().map(throttle::GooseThrottle::rate);
         goose_attack_run_state.throttle = throttle;
 
         // A new run counts its requests from zero: the atomic counters

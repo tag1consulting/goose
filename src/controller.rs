@@ -1571,12 +1571,11 @@ impl GooseAttack {
         if self.attack_phase == AttackPhase::Idle {
             return Ok(());
         }
-        // The throttle reads its rate at every claim.
-        if let (Some(Some(requests)), Some(rate)) = (
-            settings.throttle,
-            goose_attack_run_state.throttle_rate.as_ref(),
-        ) {
-            rate.store(requests, std::sync::atomic::Ordering::Relaxed);
+        // The new rate applies at once, to users already waiting too.
+        if let (Some(Some(requests)), Some(throttle)) =
+            (settings.throttle, goose_attack_run_state.throttle.as_ref())
+        {
+            throttle.set_rate(requests);
         }
         if let Some(Some(plan)) = settings.test_plan {
             return self.run_test_plan(goose_attack_run_state, plan);
