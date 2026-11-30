@@ -4135,8 +4135,8 @@ impl MetricsProcessor {
     /// not from per-request/transaction/scenario handlers.
     fn maybe_prune_dashboard_graph(&mut self) {
         if self.configuration.dashboard && !self.keep_full_graph {
-            let keep = dashboard_snapshot::SERIES_WINDOW_SECS.saturating_mul(2);
-            self.graph_data.prune_to_window(keep);
+            self.graph_data
+                .prune_to_window(dashboard_snapshot::GRAPH_KEEP_SECS);
         }
     }
 

@@ -3,14 +3,19 @@
 //! at most [`WHOLE_RUN_POINTS`] points each, folded as the heatmap's whole
 //! run columns are.
 //!
-//! A run that keeps its graph data whole (a report will be written) builds
-//! the view from that data when the dashboard asks for it, and keeps no
-//! second copy. A dashboard only run prunes its graph data to the live
-//! window; each second it prunes is folded into [`WholeRunLines`] first, so
-//! the view is that fold plus the seconds the window still holds.
+//! Every run folds each second into one [`WholeRunLines`] once, when the
+//! second leaves the [`GRAPH_KEEP_SECS`] a dashboard only run keeps: a
+//! dashboard only run as it prunes the second, a run that keeps its graph
+//! data whole (a report will be written) when a whole run answer is next
+//! built, the second staying in its graph data. A second inside those 10
+//! minutes can still change, as a slow request is counted in the second it
+//! started, so an answer folds them into a copy of the lines, never into the
+//! lines. An answer so costs the seconds that left the window since the one
+//! before it, plus the seconds of the window, times the request names,
+//! however long the run.
 
 use super::{GraphData, MovingAverage, TimeSeries, TimeSeriesValue};
-use crate::metrics::dashboard_snapshot::WholeRunLines as WholeRunLinesBody;
+use crate::metrics::dashboard_snapshot::{WholeRunLines as WholeRunLinesBody, GRAPH_KEEP_SECS};
 
 /// Most points a whole run line keeps, as many as the heatmap's all
 /// requests columns.
@@ -146,10 +151,13 @@ impl<T: Fold> WholeRun<T> {
     }
 }
 
-/// The whole run lines a dashboard only run folds the seconds it prunes
-/// into: requests and failures summed, the average weighted by request
-/// count, users by the last level of each point, and the most users of
-/// any second, which a point's last level can hide.
+/// The whole run lines every run folds its seconds into: requests and
+/// failures summed, the average weighted by request count, users by the
+/// last level of each point, and the most users of any second, which a
+/// point's last level can hide.
+///
+/// A second is in the lines once it is at or before `folded_through`, or
+/// once the window pruned it from its series; never twice.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WholeRunLines {
     requests: WholeRun<u64>,
@@ -157,47 +165,98 @@ pub(crate) struct WholeRunLines {
     average: WholeRun<Weighted>,
     users: WholeRun<Level>,
     max_users: u64,
+    /// Every second up to this one is folded in, from every series.
+    folded_through: Option<usize>,
+    /// Samples folded in, to check the cost (unit tests).
+    #[cfg(test)]
+    folds: usize,
 }
 
 impl WholeRunLines {
-    /// Fold a request count the window drops.
+    /// Whether `second` is folded in already.
+    fn holds(&self, second: usize) -> bool {
+        self.folded_through.is_some_and(|through| second <= through)
+    }
+
+    /// Count a sample folded in (unit tests).
+    fn counted(&mut self) {
+        #[cfg(test)]
+        {
+            self.folds += 1;
+        }
+    }
+
+    /// Fold the request count of `second`, unless it is folded in already.
     pub(super) fn add_requests(&mut self, second: usize, sample: &u32) {
-        self.requests.add(second, &count(sample));
+        if !self.holds(second) {
+            self.counted();
+            self.requests.add(second, &count(sample));
+        }
     }
 
-    /// Fold a failure count the window drops.
+    /// Fold the failure count of `second`, unless it is folded in already.
     pub(super) fn add_errors(&mut self, second: usize, sample: &u32) {
-        self.errors.add(second, &count(sample));
+        if !self.holds(second) {
+            self.counted();
+            self.errors.add(second, &count(sample));
+        }
     }
 
-    /// Fold an average response time the window drops.
+    /// Fold the average response time of `second`, unless it is folded in
+    /// already.
     pub(super) fn add_average(&mut self, second: usize, sample: &MovingAverage) {
-        self.average.add(second, &weighted(sample));
+        if !self.holds(second) {
+            self.counted();
+            self.average.add(second, &weighted(sample));
+        }
     }
 
-    /// Fold a users level the window drops.
+    /// Fold the users level of `second`, unless it is folded in already.
     pub(super) fn add_users(&mut self, second: usize, users: usize) {
-        self.users.add(second, &Level(Some(users as u64)));
-        self.max_users = self.max_users.max(users as u64);
+        if !self.holds(second) {
+            self.counted();
+            self.users.add(second, &Level(Some(users as u64)));
+            self.max_users = self.max_users.max(users as u64);
+        }
+    }
+
+    /// The last second folded in from every series (unit tests).
+    #[cfg(test)]
+    pub(crate) fn folded_through(&self) -> Option<usize> {
+        self.folded_through
+    }
+
+    /// Samples folded in so far (unit tests).
+    #[cfg(test)]
+    pub(crate) fn folds(&self) -> usize {
+        self.folds
     }
 }
 
-/// Fold every sample `series` holds, up to second `last`, into `into`, as
-/// `value` makes it.
-fn fold_series<T, U, F: Fold>(
-    into: &mut WholeRun<F>,
+/// Hand each sample `series` holds from second `from` through `through` to
+/// `add`, with its second.
+fn each_sample<T, U>(
     series: &TimeSeries<T, U>,
-    last: usize,
-    value: impl Fn(&T) -> F,
+    from: usize,
+    through: usize,
+    mut add: impl FnMut(usize, &T),
 ) where
     T: Clone + TimeSeriesValue<T, U>,
 {
-    for (offset, sample) in series.data.iter().enumerate() {
-        let second = series.origin + offset;
-        if second > last {
-            break;
-        }
-        into.add(second, &value(sample));
+    let Some(end) = series.last_absolute_second() else {
+        return;
+    };
+    let from = from.max(series.origin);
+    let through = through.min(end);
+    if from > through {
+        return;
+    }
+    for (offset, sample) in series
+        .data
+        .range(from - series.origin..=through - series.origin)
+        .enumerate()
+    {
+        add(from + offset, sample);
     }
 }
 
@@ -214,40 +273,68 @@ fn weighted(sample: &MovingAverage) -> Weighted {
 impl GraphData {
     /// After a metrics reset, which restarts the rate series: the whole
     /// run lines' requests, failures and average restart too, as the
-    /// report's graphs do. Users, a level over the whole run, stay.
+    /// report's graphs do. Users, a level over the whole run, stay, and so
+    /// does `folded_through`: the new rate series hold no second before the
+    /// reset, so none at or before it is left to fold.
     pub(super) fn reset_whole_run_rates(&mut self) {
-        if let Some(lines) = self.whole_run.as_mut() {
-            lines.requests = WholeRun::default();
-            lines.errors = WholeRun::default();
-            lines.average = WholeRun::default();
+        let lines = &mut self.whole_run;
+        lines.requests = WholeRun::default();
+        lines.errors = WholeRun::default();
+        lines.average = WholeRun::default();
+    }
+
+    /// Fold every second after `lines.folded_through` through `through`
+    /// that the graph data holds into `lines`, and move `folded_through`
+    /// to it.
+    fn fold_whole_run(&self, lines: &mut WholeRunLines, through: usize) {
+        let from = lines.folded_through.map_or(0, |folded| folded + 1);
+        if from > through {
+            return;
         }
+        for series in self.requests_per_second.series.values() {
+            each_sample(&series.counts, from, through, |second, sample| {
+                lines.add_requests(second, sample)
+            });
+        }
+        for series in self.errors_per_second.series.values() {
+            each_sample(&series.counts, from, through, |second, sample| {
+                lines.add_errors(second, sample)
+            });
+        }
+        for series in self.average_response_time_per_second.values() {
+            each_sample(series, from, through, |second, sample| {
+                lines.add_average(second, sample)
+            });
+        }
+        // Users are a level: each second holds the nearest level known, as
+        // the live window's users do.
+        let users = &self.users_per_second;
+        if !users.data.is_empty() {
+            for second in from.max(users.origin)..=through {
+                lines.add_users(second, users.get_held(second));
+            }
+        }
+        lines.folded_through = Some(through);
     }
 
     /// The dashboard's whole run view of its line charts, through second
-    /// `last`: the seconds folded so far, and every second the graph data
-    /// still holds, folded into copies. Built only when asked for; a run
-    /// that keeps its graph data whole has nothing folded, and builds it
-    /// all from that data.
-    pub(crate) fn whole_run_lines(&self, last: usize) -> WholeRunLinesBody {
-        let mut lines = self.whole_run.as_deref().cloned().unwrap_or_default();
-        for series in self.requests_per_second.series.values() {
-            fold_series(&mut lines.requests, &series.counts, last, count);
+    /// `last`. The seconds that left the window since the last answer are
+    /// folded into the lines first, once; the seconds the window still
+    /// holds, which can still change, are folded into a copy.
+    pub(crate) fn whole_run_lines(&mut self, last: usize) -> WholeRunLinesBody {
+        // The seconds a dashboard only run would have pruned by now.
+        let keep = GRAPH_KEEP_SECS as usize;
+        if let Some(through) = self
+            .users_per_second
+            .last_absolute_second()
+            .and_then(|end| end.checked_sub(keep))
+        {
+            let mut lines = std::mem::take(&mut self.whole_run);
+            self.fold_whole_run(&mut lines, through.min(last));
+            self.whole_run = lines;
         }
-        for series in self.errors_per_second.series.values() {
-            fold_series(&mut lines.errors, &series.counts, last, count);
-        }
-        for series in self.average_response_time_per_second.values() {
-            fold_series(&mut lines.average, series, last, weighted);
-        }
-        // Users are a level: each second up to `last` holds the nearest
-        // level known, as the live window's users do.
-        if !self.users_per_second.data.is_empty() {
-            for second in self.users_per_second.origin..=last {
-                let users = self.users_per_second.get_held(second) as u64;
-                lines.users.add(second, &Level(Some(users)));
-                lines.max_users = lines.max_users.max(users);
-            }
-        }
+        let mut lines = (*self.whole_run).clone();
+        self.fold_whole_run(&mut lines, last);
         // One width for all four, so their points line up.
         let width = [
             lines.requests.width,
@@ -303,8 +390,8 @@ impl GraphData {
 
     /// The whole run lines folded so far (unit tests).
     #[cfg(test)]
-    pub(crate) fn whole_run_folded_for_test(&self) -> Option<&WholeRunLines> {
-        self.whole_run.as_deref()
+    pub(crate) fn whole_run_folded_for_test(&self) -> &WholeRunLines {
+        &self.whole_run
     }
 }
 
@@ -369,53 +456,171 @@ mod test {
         assert_eq!(counts.points(), &[0, 0, 0, 1, 0, 6]);
     }
 
+    /// Feed `graph` second `second` of a test run: two request names, one
+    /// every second and one every third, failures every eleventh second,
+    /// users rising, and, from second 30 on, a slow request counted in the
+    /// second it started, 30 seconds earlier, as a late batch is.
+    fn feed(graph: &mut GraphData, second: usize) {
+        for (key, every) in [("GET /a", 1), ("GET /b", 3)] {
+            if second.is_multiple_of(every) {
+                graph.record_requests_per_second(key, second);
+                graph.record_average_response_time_per_second(
+                    key.to_string(),
+                    second,
+                    (second % 50) as u64,
+                );
+            }
+        }
+        if second.is_multiple_of(11) {
+            graph.record_errors_per_second("GET /a", second);
+        }
+        if second >= 30 {
+            graph.record_requests_per_second("GET /slow", second - 30);
+            graph.record_average_response_time_per_second(
+                "GET /slow".to_string(),
+                second - 30,
+                30_000,
+            );
+        }
+        graph.record_users_per_second(second / 40, second);
+    }
+
+    /// The requests a whole run answer holds, from its rates.
+    fn requests_in(lines: &WholeRunLinesBody) -> u64 {
+        let width = lines.width as usize;
+        lines
+            .rps
+            .iter()
+            .enumerate()
+            .map(|(at, rate)| {
+                let covered = (lines.end_second as usize + 1 - at * width).min(width);
+                rate * covered as f64
+            })
+            .sum::<f64>()
+            .round() as u64
+    }
+
     /// The whole run lines of a dashboard only run, its graph data pruned
-    /// to the window as it goes, are those of the same run kept whole:
-    /// totals and points alike, at most 600 of them, users by level.
+    /// to the window as it goes, are those of the same run kept whole, at
+    /// every point asked, across a metrics reset and as the lines double
+    /// their width: totals and points alike, at most 600 of them, users by
+    /// level, and a slow request counted in its own second even when it
+    /// arrives after an answer covered that second.
     #[test]
     fn pruned_and_whole_runs_give_the_same_lines() {
         let seconds = 4_000;
+        let reset = 2_500;
         let mut whole = GraphData::new();
         let mut pruned = GraphData::new();
         for second in 0..seconds {
-            for graph in [&mut whole, &mut pruned] {
-                for (key, every) in [("GET /a", 1), ("GET /b", 3)] {
-                    if second % every == 0 {
-                        graph.record_requests_per_second(key, second);
-                        graph.record_average_response_time_per_second(
-                            key.to_string(),
-                            second,
-                            (second % 50) as u64,
-                        );
-                    }
-                }
-                if second % 11 == 0 {
-                    graph.record_errors_per_second("GET /a", second);
-                }
-                graph.record_users_per_second(second / 40, second);
+            if second == reset {
+                whole.reset_rate_series(reset);
+                pruned.reset_rate_series(reset);
             }
-            if second % 5 == 0 {
-                pruned.prune_to_window(600);
+            for graph in [&mut whole, &mut pruned] {
+                feed(graph, second);
+            }
+            pruned.prune_to_window(GRAPH_KEEP_SECS);
+            // Before and after the width doubles to 2, 4 and 8, before and
+            // after the reset, and at the end.
+            if [599, 600, 1_199, 1_201, 2_399, 2_401, 2_499, 2_501, 3_333].contains(&second) {
+                assert_eq!(
+                    whole.whole_run_lines(second),
+                    pruned.whole_run_lines(second),
+                    "at second {second}"
+                );
             }
         }
         assert!(pruned.max_series_len_for_test() <= 605);
-        assert!(pruned.whole_run_folded_for_test().is_some());
-        assert!(whole.whole_run_folded_for_test().is_none());
         let last = seconds - 1;
         let a = whole.whole_run_lines(last);
         let b = pruned.whole_run_lines(last);
         assert_eq!(a, b);
-        assert!(a.rps.len() <= WHOLE_RUN_POINTS);
         assert_eq!(a.width, 8);
         assert_eq!(a.rps.len(), 500);
-        let requests: f64 = a.rps.iter().map(|rate| rate * 8.0).sum();
-        assert_eq!(requests.round() as usize, seconds + seconds.div_ceil(3));
+        // Every request counted since the reset, a slow one by the second it
+        // started in, even just before the reset.
+        let counted = |every: usize| (reset..seconds).filter(|s| s.is_multiple_of(every)).count();
+        let slow = seconds - reset;
+        assert_eq!(requests_in(&a) as usize, counted(1) + counted(3) + slow);
         let errors: f64 = a.fps.iter().map(|rate| rate * 8.0).sum();
-        assert_eq!(errors.round() as usize, seconds.div_ceil(11));
+        assert_eq!(errors.round() as usize, counted(11));
         assert_eq!(a.users[0], 0);
         assert_eq!(*a.users.last().unwrap(), (last / 40) as u64);
         assert_eq!(a.max_users, (last / 40) as u64);
-        assert!(a.avg_latency_ms.iter().all(|&ms| (0.0..50.0).contains(&ms)));
+        assert!(a
+            .avg_latency_ms
+            .iter()
+            .all(|&ms| (0.0..=30_000.0).contains(&ms)));
+    }
+
+    /// Answers every second, answers with gaps between them and one answer
+    /// at the end give the same lines, on a run kept whole and on a
+    /// dashboard only run: no second counted twice or left out, every
+    /// request counted, slow ones too.
+    #[test]
+    fn repeated_answers_match_one_at_the_end() {
+        let seconds = 3_000;
+        for prune in [false, true] {
+            let mut every_second = GraphData::new();
+            let mut with_gaps = GraphData::new();
+            let mut at_the_end = GraphData::new();
+            for second in 0..seconds {
+                for graph in [&mut every_second, &mut with_gaps, &mut at_the_end] {
+                    feed(graph, second);
+                    if prune {
+                        graph.prune_to_window(GRAPH_KEEP_SECS);
+                    }
+                }
+                every_second.whole_run_lines(second);
+                if second % 97 == 0 || second % 641 == 0 {
+                    with_gaps.whole_run_lines(second);
+                }
+            }
+            let last = seconds - 1;
+            let end = at_the_end.whole_run_lines(last);
+            assert_eq!(every_second.whole_run_lines(last), end, "{prune:?}");
+            assert_eq!(with_gaps.whole_run_lines(last), end, "{prune:?}");
+            // Asking again changes nothing.
+            assert_eq!(at_the_end.whole_run_lines(last), end, "{prune:?}");
+            let expected = seconds + seconds.div_ceil(3) + (seconds - 30);
+            assert_eq!(requests_in(&end) as usize, expected, "{prune:?}");
+        }
+    }
+
+    /// On a four hour run kept whole with 100 request names, the first
+    /// answer folds the run once; an answer a second later folds only the
+    /// second that left the window since, one sample of each series.
+    #[test]
+    fn an_answer_folds_only_the_seconds_since_the_last() {
+        let names: Vec<String> = (0..100).map(|n| format!("GET /{n}")).collect();
+        let mut graph = GraphData::new();
+        let record = |graph: &mut GraphData, second: usize| {
+            for name in &names {
+                graph.record_requests_per_second(name, second);
+                graph.record_errors_per_second(name, second);
+                graph.record_average_response_time_per_second(name.clone(), second, 5);
+            }
+            graph.record_users_per_second(10, second);
+        };
+        let seconds = 14_400;
+        for second in 0..seconds {
+            record(&mut graph, second);
+        }
+        let keep = GRAPH_KEEP_SECS as usize;
+        graph.whole_run_lines(seconds - 1);
+        let folded = graph.whole_run_folded_for_test();
+        assert_eq!(folded.folded_through(), Some(seconds - 1 - keep));
+        let folds = folded.folds();
+        assert_eq!(folds, (seconds - keep) * (3 * names.len() + 1));
+
+        record(&mut graph, seconds);
+        let lines = graph.whole_run_lines(seconds);
+        let folded = graph.whole_run_folded_for_test();
+        assert_eq!(folded.folded_through(), Some(seconds - keep));
+        assert_eq!(folded.folds() - folds, 3 * names.len() + 1);
+        // Every request is in the answer.
+        assert_eq!(requests_in(&lines), ((seconds + 1) * names.len()) as u64);
     }
 
     /// A metrics reset restarts the folded rates, not the users.

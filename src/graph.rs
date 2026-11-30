@@ -2110,7 +2110,7 @@ impl RecordedGraphs {
             users_per_second: self.users_per_second,
             latency: None,
             provisional_from: None,
-            whole_run: None,
+            whole_run: Default::default(),
         };
         (graph_data, self.heatmap)
     }
@@ -2141,10 +2141,9 @@ pub(crate) struct GraphData {
     /// arrived so far. `None` on one process, and once every worker finished
     /// or was lost.
     provisional_from: Option<usize>,
-    /// On a dashboard only run, what the dashboard's window pruned, folded
-    /// for its whole run view; `None` until the window first prunes, and on
-    /// a run that keeps its graph data whole.
-    whole_run: Option<Box<whole_run::WholeRunLines>>,
+    /// The dashboard's whole run view, every second that left the window
+    /// folded in once, at most 600 points a line.
+    whole_run: Box<whole_run::WholeRunLines>,
 }
 
 impl GraphData {
@@ -2160,7 +2159,7 @@ impl GraphData {
             users_per_second: TimeSeries::new(),
             latency: None,
             provisional_from: None,
-            whole_run: None,
+            whole_run: Default::default(),
         }
     }
 
@@ -3019,8 +3018,9 @@ impl GraphData {
             return;
         }
         // Every request, failure, average and users sample dropped is folded
-        // into the whole run lines first, for the dashboard's whole run view.
-        let lines = self.whole_run.get_or_insert_with(Default::default);
+        // into the whole run lines first, for the dashboard's whole run view,
+        // unless a whole run answer folded it already.
+        let lines = &mut self.whole_run;
         for series in self.requests_per_second.series.values_mut() {
             series.prune_to_window_with(keep, |second, sample| lines.add_requests(second, sample));
         }

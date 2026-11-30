@@ -21,6 +21,11 @@ pub(crate) const MAX_ERROR_ROWS: usize = 50;
 #[cfg_attr(not(feature = "dashboard"), allow(dead_code))]
 pub(crate) const SERIES_WINDOW_SECS: u32 = 300;
 
+/// Seconds of graph data a dashboard only run keeps, twice the chart window
+/// as a buffer at its edge. A second older than this has left the window,
+/// and is folded into the whole run lines once, on every run.
+pub(crate) const GRAPH_KEEP_SECS: u32 = SERIES_WINDOW_SECS * 2;
+
 /// Wire format version of [`DashboardSnapshot`]. The dashboard client refuses a
 /// snapshot with any other version; bump it on a breaking change to the shape.
 pub(crate) const SNAPSHOT_VERSION: u32 = 1;
