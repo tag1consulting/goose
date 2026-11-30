@@ -151,12 +151,18 @@ fn is_event_stream(content_type: &str) -> bool {
 }
 
 /// Whether the body is not encoded: no `Content-Encoding` header, or only
-/// `identity`, in any case. A value that is not valid header text counts as encoded.
+/// `identity`, in any case. A header holds a comma separated list of codings, and
+/// several headers are one list, so every coding in every header must be `identity`.
+/// An empty coding, or a value that is not valid header text, counts as encoded.
 fn is_unencoded(headers: &reqwest::header::HeaderMap) -> bool {
     headers.get_all("Content-Encoding").iter().all(|value| {
         value
             .to_str()
-            .map(|value| value.trim().eq_ignore_ascii_case("identity"))
+            .map(|value| {
+                value
+                    .split(',')
+                    .all(|coding| coding.trim().eq_ignore_ascii_case("identity"))
+            })
             .unwrap_or(false)
     })
 }
@@ -434,10 +440,15 @@ mod tests {
         assert!(with(&[b"identity"]));
         assert!(with(&[b" Identity "]));
         assert!(with(&[b"identity", b"IDENTITY"]));
+        // One header with a list is the same as one header for each coding.
+        assert!(with(&[b"identity, identity"]));
+        assert!(with(&[b"identity,Identity", b"identity"]));
         assert!(!with(&[b"gzip"]));
         assert!(!with(&[b"identity, gzip"]));
         assert!(!with(&[b"identity", b"gzip"]));
+        assert!(!with(&[b"gzip, identity"]));
         assert!(!with(&[b""]));
+        assert!(!with(&[b"identity,"]));
         // Not valid header text.
         assert!(!with(&[b"identity\xff"]));
     }
@@ -629,6 +640,13 @@ mod tests {
         let request = metrics.requests.get("GET events").unwrap();
         assert!(request.fail_count > 0);
         assert_eq!(request.success_count, 0);
+        let stream = metrics.requests.get("SSE events (stream)").unwrap();
+        assert!(stream.fail_count > 0);
+        assert_eq!(stream.success_count, 0);
+        // The response was a 200, but the stream failed: it is counted with no
+        // status, which Goose shows as 0, not under 200.
+        assert_eq!(stream.status_code_counts.get(&200), None);
+        assert_eq!(stream.status_code_counts.get(&0), Some(&stream.fail_count));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -647,20 +665,6 @@ mod tests {
             stream.status_code_counts.get(&200),
             Some(&stream.success_count)
         );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn records_no_status_for_a_failed_stream() {
-        let host = serve("", no_blank_line).await;
-        let metrics = run(&host, &[]).await;
-
-        let stream = metrics.requests.get("SSE events (stream)").unwrap();
-        assert!(stream.fail_count > 0);
-        assert_eq!(stream.success_count, 0);
-        // The response was a 200, but the stream failed: it is counted with no
-        // status, which Goose shows as 0, not under 200.
-        assert_eq!(stream.status_code_counts.get(&200), None);
-        assert_eq!(stream.status_code_counts.get(&0), Some(&stream.fail_count));
     }
 
     #[tokio::test(flavor = "multi_thread")]
