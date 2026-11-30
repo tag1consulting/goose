@@ -63,13 +63,10 @@ struct Shared {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Stopped;
 
-/// A request refused by the throttle at the end of the load test is canceled,
-/// as when the throttle was a channel and the end closed it.
+/// A request refused by the throttle at the end of the load test is canceled.
 impl From<Stopped> for TransactionError {
     fn from(_: Stopped) -> Self {
-        TransactionError::RequestCanceled {
-            source: flume::SendError(true),
-        }
+        TransactionError::RequestCanceled
     }
 }
 
@@ -319,72 +316,58 @@ mod tests {
 
     /// After a quiet spell, users may send one second of the current rate
     /// at once, whatever the rate the run started at: raised from 100 to
-    /// 400 a second the burst is 400, and lowered to 50 after a quiet spell
-    /// it is 50.
-    #[tokio::test]
+    /// 400 a second the burst is exactly 400, and lowered to 50 after a
+    /// quiet spell it is exactly 50.
+    #[tokio::test(start_paused = true)]
     async fn the_burst_follows_the_rate() {
-        let test = async {
-            let throttle = start(100);
-            burst(&throttle);
-            throttle.set_rate(400);
-            tokio::time::sleep(QUIET).await;
-            assert_eq!(burst(&throttle), 400, "a burst at 400 a second");
-            tokio::time::sleep(QUIET).await;
-            throttle.set_rate(50);
-            tokio::time::sleep(QUIET).await;
-            assert_eq!(burst(&throttle), 50, "a burst at 50 a second");
-            throttle.stop();
-        };
-        tokio::time::timeout(time::Duration::from_secs(30), test)
-            .await
-            .expect("within 30 seconds");
+        let throttle = start(100);
+        burst(&throttle);
+        throttle.set_rate(400);
+        time::sleep(QUIET).await;
+        assert_eq!(burst(&throttle), 400, "a burst at 400 a second");
+        time::sleep(QUIET).await;
+        throttle.set_rate(50);
+        time::sleep(QUIET).await;
+        assert_eq!(burst(&throttle), 50, "a burst at 50 a second");
+        throttle.stop();
     }
 
     /// A throttle started at 1 a second rises to 1,000, 1,000 times its
-    /// start: both its rate and its burst follow.
-    #[tokio::test]
+    /// start: both its rate and its burst follow. Users get a slot every
+    /// millisecond from 1 ms to 2 s, exactly 2,000, and the burst is exactly
+    /// 1,000.
+    #[tokio::test(start_paused = true)]
     async fn a_throttle_rises_past_100_times_its_start() {
-        let test = async {
-            let throttle = start(1);
-            burst(&throttle);
-            throttle.set_rate(1_000);
-            near(
-                "sent over 2 s at 1,000 a second",
-                sent_over(&throttle, 2.0).await,
-                2_000,
-                5,
-            );
-            tokio::time::sleep(QUIET).await;
-            assert_eq!(burst(&throttle), 1_000, "a burst at 1,000 a second");
-            throttle.stop();
-        };
-        tokio::time::timeout(time::Duration::from_secs(30), test)
-            .await
-            .expect("within 30 seconds");
+        let throttle = start(1);
+        burst(&throttle);
+        throttle.set_rate(1_000);
+        assert_eq!(
+            sent_over(&throttle, 2.0).await,
+            2_000,
+            "sent over 2 s at 1,000 a second"
+        );
+        time::sleep(QUIET).await;
+        assert_eq!(burst(&throttle), 1_000, "a burst at 1,000 a second");
+        throttle.stop();
     }
 
     /// With an unchanged rate the throttle behaves exactly as a fixed one:
     /// one slot free at the start, none once taken, one second of the rate
-    /// after a quiet spell, and the rate held while users send.
-    #[tokio::test]
+    /// after a quiet spell, and the rate held while users send, a slot every
+    /// 5 ms for 2 s, exactly 400.
+    #[tokio::test(start_paused = true)]
     async fn an_unchanged_rate_is_a_fixed_throttle() {
-        let test = async {
-            let throttle = start(200);
-            assert_eq!(burst(&throttle), 1, "one slot free at the start");
-            assert_eq!(burst(&throttle), 0, "no free slots once taken");
-            tokio::time::sleep(QUIET).await;
-            assert_eq!(burst(&throttle), 200, "a burst at 200 a second");
-            near(
-                "sent over 2 s at 200 a second",
-                sent_over(&throttle, 2.0).await,
-                400,
-                5,
-            );
-            throttle.stop();
-        };
-        tokio::time::timeout(time::Duration::from_secs(30), test)
-            .await
-            .expect("within 30 seconds");
+        let throttle = start(200);
+        assert_eq!(burst(&throttle), 1, "one slot free at the start");
+        assert_eq!(burst(&throttle), 0, "no free slots once taken");
+        time::sleep(QUIET).await;
+        assert_eq!(burst(&throttle), 200, "a burst at 200 a second");
+        assert_eq!(
+            sent_over(&throttle, 2.0).await,
+            400,
+            "sent over 2 s at 200 a second"
+        );
+        throttle.stop();
     }
 
     /// Spawns `users` tasks that each wait on `throttle` over and over until
@@ -408,64 +391,63 @@ mod tests {
             .collect()
     }
 
-    /// At a steady 10,000 a second with 1,000 users waiting, no 10 ms
-    /// window releases more than 100 requests plus 2: the throttle spreads
-    /// its releases over the second rather than in clumps. The windows follow
-    /// one another from a second after the start, and count each request at
-    /// the time the throttle released it. No user wakes before its release;
-    /// each wakes at the runtime timer's next whole millisecond after it, so
-    /// counted by when users woke the windows hold 1 ms clumps of about 10.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    /// Awaits every user task, and returns their releases together.
+    async fn all_released(
+        users: Vec<tokio::task::JoinHandle<Vec<(Instant, Instant)>>>,
+    ) -> Vec<(Instant, Instant)> {
+        let mut released = Vec::new();
+        for user in users {
+            released.extend(user.await.unwrap());
+        }
+        released
+    }
+
+    /// At a steady 10,000 a second with 1,000 users waiting, every 10 ms
+    /// window releases exactly 100 requests: the throttle spreads its
+    /// releases over the second rather than in clumps. The windows count
+    /// each request at the time the throttle released it; no user wakes
+    /// before that. The 30 s guard turns a user that never returns into a
+    /// failure.
+    #[tokio::test(start_paused = true)]
     async fn no_10_ms_window_releases_more_than_the_rate() {
         let test = async {
             let throttle = start(10_000);
             let users = users_waiting(&throttle, 1_000);
             time::sleep(time::Duration::from_secs(3)).await;
             throttle.stop();
-            let mut released: Vec<(Instant, Instant)> = Vec::new();
-            for user in users {
-                released.extend(user.await.unwrap());
-            }
+            let released = all_released(users).await;
             for (at, woke) in &released {
                 assert!(woke >= at, "a user woke before its release");
             }
             let from = throttle.shared.start + time::Duration::from_secs(1);
             let to = throttle.shared.start + time::Duration::from_millis(2_900);
             let window = time::Duration::from_millis(10);
-            let most = |times: &[Instant]| {
-                let mut most = 0;
-                let mut at = from;
-                while at + window <= to {
-                    let count = times
-                        .iter()
-                        .filter(|&&t| t >= at && t < at + window)
-                        .count();
-                    most = most.max(count);
-                    at += window;
-                }
-                most
-            };
-            let at: Vec<Instant> = released.iter().map(|r| r.0).collect();
-            let woke: Vec<Instant> = released.iter().map(|r| r.1).collect();
-            let (most_at, most_woke) = (most(&at), most(&woke));
-            println!(
-                "10 ms windows at 10,000 a second: at most {} released, {} woke",
-                most_at, most_woke
-            );
-            assert!(
-                most_at <= 102,
-                "a 10 ms window released {} requests",
-                most_at
-            );
+            let mut at = from;
+            while at + window <= to {
+                let count = released
+                    .iter()
+                    .filter(|(t, _)| *t >= at && *t < at + window)
+                    .count();
+                assert_eq!(
+                    count,
+                    100,
+                    "the 10 ms window {:?} after the start",
+                    at - throttle.shared.start
+                );
+                at += window;
+            }
         };
-        tokio::time::timeout(time::Duration::from_secs(30), test)
+        time::timeout(time::Duration::from_secs(30), test)
             .await
             .expect("within 30 seconds");
     }
 
-    /// Over 2 s, users waiting on the throttle get within 2% of the rate
-    /// asked: 1,000, 10,000 and 100,000 a second.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    /// Over 2 s, 1,000 users waiting on the throttle get exactly the rate
+    /// asked: 1,000, 10,000 and 100,000 a second. Users wake at the timer's
+    /// whole milliseconds, so the 2,000 milliseconds counted hold exactly
+    /// twice the rate. The 30 s guard turns a user that never returns into
+    /// a failure.
+    #[tokio::test(start_paused = true)]
     async fn the_held_rate_is_within_2_percent() {
         let test = async {
             for rate in [1_000, 10_000, 100_000] {
@@ -477,31 +459,24 @@ mod tests {
                 let to = from + time::Duration::from_secs(2);
                 time::sleep_until(to + time::Duration::from_millis(100)).await;
                 throttle.stop();
-                let mut count = 0;
-                for user in users {
-                    count += user
-                        .await
-                        .unwrap()
-                        .iter()
-                        .filter(|(_, woke)| *woke >= from && *woke < to)
-                        .count();
-                }
-                near(
-                    &format!("held over 2 s at {rate} a second"),
-                    count,
-                    rate * 2,
-                    2,
-                );
+                let count = all_released(users)
+                    .await
+                    .iter()
+                    .filter(|(_, woke)| *woke >= from && *woke < to)
+                    .count();
+                assert_eq!(count, rate * 2, "held over 2 s at {rate} a second");
             }
         };
-        tokio::time::timeout(time::Duration::from_secs(30), test)
+        time::timeout(time::Duration::from_secs(30), test)
             .await
             .expect("within 30 seconds");
     }
 
     /// Users waiting on the throttle when the load test ends all return
-    /// `Stopped`, which a user turns into `RequestCanceled`, within 50 ms.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    /// `Stopped`, which a user turns into `RequestCanceled`, at the instant
+    /// it ended: none waits for its slot. The 30 s guard turns a user that
+    /// never returns into a failure.
+    #[tokio::test(start_paused = true)]
     async fn users_waiting_at_the_end_are_canceled_within_50_ms() {
         let test = async {
             // 1 a second: after the first, every user waits for seconds.
@@ -524,15 +499,10 @@ mod tests {
                 if let Err(refused) = result {
                     assert!(matches!(
                         TransactionError::from(refused),
-                        TransactionError::RequestCanceled { .. }
+                        TransactionError::RequestCanceled
                     ));
                     canceled += 1;
-                    let after = at.duration_since(ended);
-                    assert!(
-                        after <= time::Duration::from_millis(50),
-                        "canceled {:?} after the end",
-                        after
-                    );
+                    assert_eq!(at, ended, "canceled after the end");
                 }
             }
             // The one free slot at the start went through.
@@ -540,88 +510,115 @@ mod tests {
             // A claim after the end is refused at once.
             assert_eq!(throttle.wait().await, Err(Stopped));
         };
-        tokio::time::timeout(time::Duration::from_secs(30), test)
+        time::timeout(time::Duration::from_secs(30), test)
             .await
             .expect("within 30 seconds");
     }
 
     /// Users already waiting for slots at a low rate follow a raised one:
-    /// 100 users waiting at 1 a second, with slots up to 100 s away, are all
-    /// released within half a second of the rate going to 1,000 a second,
-    /// with no claim after the change: `set_rate` moves their slots itself.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    /// 100 users waiting at 1 a second, with slots 1 s to 99 s away, are
+    /// released at exactly the slots the rescale gives when the rate goes
+    /// to 1,000 a second at 200 ms: `200 ms + (slot - 200 ms) / 1,000`, the
+    /// last at 298.8 ms. The arrival time moves to 299.8 ms with no claim
+    /// after the change: `set_rate` moves the slots itself. The 30 s guard
+    /// turns a user that never returns into a failure.
+    #[tokio::test(start_paused = true)]
     async fn users_waiting_follow_a_raised_rate() {
         let test = async {
             let throttle = start(1);
             let waiting: Vec<_> = (0..100)
                 .map(|_| {
                     let throttle = throttle.clone();
-                    tokio::spawn(async move { throttle.wait().await.map(|_| Instant::now()) })
+                    tokio::spawn(RELEASED.scope(std::cell::Cell::new(None), async move {
+                        wait_released(&throttle).await
+                    }))
                 })
                 .collect();
             time::sleep(time::Duration::from_millis(200)).await;
             let raised = Instant::now();
             throttle.set_rate(1_000);
+            assert_eq!(
+                throttle.shared.arrival.load(Ordering::Relaxed),
+                299_800_000,
+                "the arrival time after the change"
+            );
+            let mut released = Vec::new();
             for user in waiting {
-                let at = user.await.unwrap().expect("released, not canceled");
-                assert!(
-                    at <= raised + time::Duration::from_millis(500),
-                    "released {:?} after the rate was raised",
-                    at.saturating_duration_since(raised)
-                );
+                released.push(user.await.unwrap().expect("released, not canceled"));
             }
+            released.sort();
+            let start = throttle.shared.start;
+            // The one free slot at the start, then the 99 slots 1 s apart,
+            // moved to the new rate.
+            let want: Vec<Instant> = std::iter::once(start)
+                .chain((1..100_u64).map(|slot| {
+                    let slot = start + time::Duration::from_secs(slot);
+                    raised + (slot - raised) / 1_000
+                }))
+                .collect();
+            assert_eq!(released, want, "released at the rescaled slots");
             throttle.stop();
         };
-        tokio::time::timeout(time::Duration::from_secs(30), test)
+        time::timeout(time::Duration::from_secs(30), test)
             .await
             .expect("within 30 seconds");
     }
 
-    /// Rate changes racing claims leave the throttle at the last rate: one task
-    /// switches the rate between 1,000 and 4,000 a second as fast as it can
-    /// for 2 s while 100 users claim, then sets 2,000, and over the next
-    /// second the users get within 5% of 2,000.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    /// Rate changes interleaved with claims leave the throttle at the last
+    /// rate: one task switches the rate between 1,000 and 4,000 a second
+    /// 10,000 times while 100 users claim, then sets 2,000, and the next
+    /// second releases exactly 2,000. Each 200 us sleep between switches
+    /// ends at the timer's next whole millisecond on the paused clock, so
+    /// every slot stays on an exact grid and the count has no error. The
+    /// 30 s guard turns a user that never returns into a failure.
+    #[tokio::test(start_paused = true)]
     async fn rate_changes_racing_claims_end_at_the_last_rate() {
         let test = async {
             let throttle = start(1_000);
             let users = users_waiting(&throttle, 100);
-            let changing = throttle.clone();
-            let changes = tokio::spawn(async move {
-                let end = Instant::now() + time::Duration::from_secs(2);
-                let mut changes = 0_usize;
-                while Instant::now() < end {
-                    changing.set_rate([4_000, 1_000][changes & 1]);
-                    changes += 1;
-                    tokio::task::yield_now().await;
-                }
-                changes
-            });
-            let changes = changes.await.unwrap();
+            for change in 0..10_000_usize {
+                throttle.set_rate([4_000, 1_000][change & 1]);
+                time::sleep(time::Duration::from_micros(200)).await;
+            }
             let from = Instant::now();
             throttle.set_rate(2_000);
             let to = from + time::Duration::from_secs(1);
             time::sleep_until(to + time::Duration::from_millis(100)).await;
             throttle.stop();
-            let mut count = 0;
-            for user in users {
-                count += user
-                    .await
-                    .unwrap()
-                    .iter()
-                    .filter(|(_, woke)| *woke >= from && *woke < to)
-                    .count();
-            }
-            println!("{changes} rate changes in 2 s, then {count} requests in 1 s at 2,000");
-            near(
-                "held over 1 s at 2,000 a second after racing changes",
-                count,
-                2_000,
-                5,
+            let count = all_released(users)
+                .await
+                .iter()
+                .filter(|(at, _)| *at > from && *at <= to)
+                .count();
+            assert_eq!(
+                count, 2_000,
+                "released over 1 s at 2,000 a second after 10,000 changes"
             );
         };
-        tokio::time::timeout(time::Duration::from_secs(30), test)
+        time::timeout(time::Duration::from_secs(30), test)
             .await
             .expect("within 30 seconds");
+    }
+
+    /// Threads racing on the compare and swap lose no wakeup and no slot:
+    /// 1,000 users on 4 threads claim at 100,000 a second for 1 s, every
+    /// user returns once the throttle stops, and they get within 10% of
+    /// 100,000. It is the one test on the wall clock, as only real threads
+    /// race; its limits are loose so a busy host cannot fail it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn threads_racing_on_the_claim_lose_nothing() {
+        let throttle = start(100_000);
+        let users = users_waiting(&throttle, 1_000);
+        time::sleep(time::Duration::from_secs(1)).await;
+        throttle.stop();
+        let released = time::timeout(time::Duration::from_secs(30), all_released(users))
+            .await
+            .expect("every user returns once the throttle stops");
+        near(
+            "released over 1 s at 100,000 a second",
+            released.len(),
+            100_000,
+            10,
+        );
     }
 }

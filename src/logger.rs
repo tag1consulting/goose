@@ -35,7 +35,7 @@
 //! enum Phase { Starting, Running, Stopping }
 //! let phase = Phase::Starting;
 //! info!("[system]: entering GooseAttack phase: {:?}", phase);
-//! info!("[system]: load test complete, closing throttle channel");
+//! info!("[system]: load test complete, closing throttle");
 //! ```
 //!
 //! This standardization improves log readability, makes filtering easier, and provides consistent structure across all log levels.
