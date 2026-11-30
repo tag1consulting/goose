@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.20.0-dev
+ - [#863](https://github.com/tag1consulting/goose/pull/863) the throttle follows a rate change exactly: a claim made while the rate changes gets a slot on the new schedule, a user woken by a change moves its slot from the instant of each change, a stop or a lower rate comes before a slot that has passed, and a rate that does not divide a second into whole nanoseconds no longer runs slightly above itself
  - [#860](https://github.com/tag1consulting/goose/pull/860) the throttle (`--throttle-requests`) spaces requests evenly, `1 / rate` apart, instead of releasing them in 10 ms clumps from a million slot channel; it needs no background task and no filler tokens, and a rate changed while running applies at once, also to users already waiting
     o **Breaking**: `GooseUser::throttle` is now crate private
     o **Breaking**: `TransactionError::RequestCanceled` no longer carries a `flume::SendError`
