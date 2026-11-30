@@ -2505,9 +2505,9 @@ impl GooseUser {
         }
 
         // Experimental, behind `request-hooks`: how many times this request
-        // was sent, and how much of that time a hook asked to exclude from
-        // `response_time`. Both stay at their defaults, at no cost beyond
-        // this declaration, unless a hook is registered and used.
+        // was sent, and how much of its time was in retries a hook marked
+        // hidden. `response_time` still includes that time. Both stay at
+        // their defaults unless an `on_response` hook retries.
         #[cfg(feature = "request-hooks")]
         let mut attempts: u32 = 1;
         #[cfg(feature = "request-hooks")]
@@ -2581,22 +2581,22 @@ impl GooseUser {
         }
 
         // `on_response` hooks may ask Goose to retry; Goose runs and times
-        // the retry itself (a hook never hands Goose a duration). Checked
-        // and skipped at the cost of one `Vec::is_empty` read when no hook
-        // is registered; the extra `Instant::now()` pair a retry needs is
-        // paid only inside this loop, only when a hook actually retries.
+        // the retry itself, as a hook never hands Goose a duration. With no
+        // hook registered this costs one `Vec::is_empty` check; a retry
+        // reads the clock only when its time is to be hidden.
         #[cfg(feature = "request-hooks")]
         if !self.hooks.on_response.is_empty() {
-            self.run_on_response_hooks(
-                &mut response,
-                &hook_retry_template,
-                built_method
-                    .as_ref()
-                    .expect("built_method is Some whenever on_response hooks are registered"),
-                &mut attempts,
-                &mut hidden_time_us,
-            )
-            .await;
+            response = self
+                .run_on_response_hooks(
+                    response,
+                    &hook_retry_template,
+                    built_method
+                        .as_ref()
+                        .expect("built_method is Some whenever on_response hooks are registered"),
+                    &mut attempts,
+                    &mut hidden_time_us,
+                )
+                .await;
         }
 
         // Record Time to First Byte (TTFB): client.execute() returns when response headers
@@ -2626,90 +2626,95 @@ impl GooseUser {
             }
         }
         for hook in &hooks.before_send_async {
-            let headers = built_request.headers().clone();
+            let headers = std::mem::take(built_request.headers_mut());
             *built_request.headers_mut() = hook(headers).await;
         }
     }
 
     /// Experimental, behind `request-hooks`: runs every registered
-    /// `on_response` hook against the current `response`, and drives a
-    /// bounded retry loop when one asks for it and the method's idempotency
-    /// (or an explicit opt-in) and the attempt cap allow it. Goose always
-    /// measures a retried attempt's own duration; a hook only ever says
-    /// whether that duration should also count toward `hidden_time_us`.
+    /// `on_response` hook on `response`, and sends the request again when
+    /// one asks for a retry that its `RetryPolicy`, the attempt cap and a
+    /// cloneable body allow. Goose measures a retried attempt itself; a hook
+    /// only says whether that time also counts toward `hidden_time_us`.
+    /// Returns the final response.
     #[cfg(feature = "request-hooks")]
     #[allow(clippy::too_many_arguments)]
     async fn run_on_response_hooks(
         &mut self,
-        response: &mut Result<Response, reqwest::Error>,
+        mut response: Result<Response, reqwest::Error>,
         hook_retry_template: &Option<reqwest::Request>,
         built_method: &Method,
         attempts: &mut u32,
         hidden_time_us: &mut u64,
-    ) {
+    ) -> Result<Response, reqwest::Error> {
         loop {
-            let ok_view = response
-                .as_ref()
-                .ok()
-                .map(|r| hooks::HookResponseParts::new(r.status(), r.headers(), r.url()));
-            let err_view = response.as_ref().err().map(hooks::TransportError::new);
-            let hook_arg: Result<&hooks::HookResponseParts, &hooks::TransportError> =
-                match (&ok_view, &err_view) {
-                    (Some(v), _) => Ok(v),
-                    (_, Some(e)) => Err(e),
-                    _ => unreachable!("a response is always Ok or Err"),
-                };
+            let view = match &response {
+                Ok(r) => Ok(hooks::HookResponseParts::new(
+                    r.status(),
+                    r.headers(),
+                    r.url(),
+                )),
+                Err(e) => Err(hooks::TransportError::new(e)),
+            };
 
             let hooks_arc = Arc::clone(&self.hooks);
             let mut retry_requested = None;
             for (hook, policy) in &hooks_arc.on_response {
-                match hook(hook_arg, self) {
+                match hook(view.as_ref(), self) {
                     hooks::ResponseOutcome::Accept => {}
                     hooks::ResponseOutcome::Retry { hide_this_attempt } => {
-                        if policy.permits(built_method) && *attempts < hooks::MAX_ATTEMPTS {
+                        // The template exists only when the request's body
+                        // could be cloned, so a request that cannot be sent
+                        // again is refused here, like any other refusal.
+                        if policy.permits(built_method)
+                            && *attempts < hooks::MAX_ATTEMPTS
+                            && hook_retry_template.is_some()
+                        {
                             // Honored: stop here and retry. A hook registered
                             // after this one does not see this attempt's
                             // response; it sees the attempt that replaces it.
                             retry_requested = Some(hide_this_attempt);
                             break;
                         }
-                        // Not honored (non-idempotent without opt-in, or the
-                        // attempt cap reached): this response is still going
-                        // to be the final one, so every other registered
-                        // on_response hook must still see it: carry on with
-                        // the loop rather than skip them.
+                        // Refused: this response is the final one, so every
+                        // other registered hook must still see it.
                         debug!(
-                            "[user {}]: an on_response hook asked to retry; not honored (a non-idempotent method without opt-in, or the attempt cap was reached)",
+                            "[user {}]: an on_response hook asked to retry; not honored (a non-idempotent method without opt-in, a body that can't be cloned, or the attempt cap was reached)",
                             self.weighted_users_index + 1
                         );
                     }
                 }
             }
-            drop(ok_view);
-            drop(err_view);
+            drop(view);
 
-            let Some(hide_this_attempt) = retry_requested else {
-                break;
+            let (Some(hide_this_attempt), Some(template)) =
+                (retry_requested, hook_retry_template.as_ref())
+            else {
+                return response;
             };
-            let Some(template) = hook_retry_template.as_ref() else {
-                break;
-            };
+            // A clone of a request whose body was cloned once always succeeds.
             let Some(mut clone) = template.try_clone() else {
-                debug!(
-                    "[user {}]: an on_response hook asked to retry a request whose body can't be cloned a second time; not honored",
-                    self.weighted_users_index + 1
-                );
-                break;
+                return response;
             };
+
+            // Read the replaced response's body to the end, so its connection
+            // goes back to the pool for the retry instead of being held open
+            // while the retry is sent. With --drop-unread-bodies it is dropped
+            // unread, as any other body would be.
+            if let Ok(mut replaced) = response {
+                if !self.config.drop_unread_bodies {
+                    while let Ok(Some(_)) = replaced.chunk().await {}
+                }
+            }
 
             if self.hooks.has_before_send() {
                 self.call_before_send_hooks(&mut clone).await;
             }
 
-            let attempt_started = Instant::now();
-            *response = self.client.execute(clone).await;
+            let attempt_started = hide_this_attempt.then(Instant::now);
+            response = self.client.execute(clone).await;
             *attempts += 1;
-            if hide_this_attempt {
+            if let Some(attempt_started) = attempt_started {
                 *hidden_time_us += attempt_started.elapsed().as_micros() as u64;
             }
         }

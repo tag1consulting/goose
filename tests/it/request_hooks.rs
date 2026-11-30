@@ -70,3 +70,68 @@ async fn a_before_send_header_reaches_the_server() {
     let failed: usize = metrics.requests.values().map(|r| r.fail_count).sum();
     assert_eq!(failed, 0);
 }
+
+/// The `before_send` hook also applies to the requests of the global
+/// `test_start` and `test_stop` transactions.
+#[tokio::test]
+async fn a_before_send_hook_applies_to_test_start_and_test_stop() {
+    let server = MockServer::start();
+    let start = server.mock(|when, then| {
+        when.method(GET).path("/start").header("x-hook", "yes");
+        then.status(200);
+    });
+    let stop = server.mock(|when, then| {
+        when.method(GET).path("/stop").header("x-hook", "yes");
+        then.status(200);
+    });
+    let index = server.mock(|when, then| {
+        when.method(GET).path("/");
+        then.status(200);
+    });
+
+    let configuration = GooseConfiguration::parse_args_default(&[
+        "--host",
+        &server.base_url(),
+        "--users",
+        "1",
+        "--increase-rate",
+        "1",
+        "--iterations",
+        "1",
+        "--co-mitigation",
+        "disabled",
+        "--quiet",
+    ])
+    .unwrap();
+    let scenario = scenario!("Hooks").register_transaction(transaction!(get_index));
+    let start_transaction = transaction!(get_start);
+    let stop_transaction = transaction!(get_stop);
+    common::build_load_test(
+        configuration,
+        vec![scenario],
+        Some(&start_transaction),
+        Some(&stop_transaction),
+    )
+    .register_before_send_hook(|request, _user| {
+        request
+            .headers_mut()
+            .insert("x-hook", http::HeaderValue::from_static("yes"));
+    })
+    .execute()
+    .await
+    .unwrap();
+
+    start.assert_calls(1);
+    stop.assert_calls(1);
+    index.assert_calls(1);
+}
+
+async fn get_start(user: &mut GooseUser) -> TransactionResult {
+    let _goose = user.get("/start").await?;
+    Ok(())
+}
+
+async fn get_stop(user: &mut GooseUser) -> TransactionResult {
+    let _goose = user.get("/stop").await?;
+    Ok(())
+}

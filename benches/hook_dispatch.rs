@@ -43,7 +43,8 @@ fn request_with_some_headers() -> Request {
 fn bench_is_empty_check(c: &mut Criterion) {
     let hooks: Vec<BeforeSendHook> = Vec::new();
     c.bench_function("zero_hook_is_empty_check", |b| {
-        b.iter(|| black_box(hooks.is_empty()))
+        // Hidden from the optimizer, so the check reads the list each time.
+        b.iter(|| black_box(black_box(&hooks).is_empty()))
     });
 }
 

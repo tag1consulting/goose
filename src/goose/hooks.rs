@@ -162,16 +162,12 @@ pub type OnResponseHook = Arc<
         + Sync,
 >;
 
-/// An async `before_send` hook, for a hook that must do I/O (e.g. an
-/// external token refresh). Takes an owned clone of the request's headers
-/// rather than `HookRequestParts`' borrow: a `before_send` hook holds `&mut
-/// GooseUser`'s borrow across the `.await`, and a borrow tied to a
-/// `reqwest::Request` living on the caller's stack cannot cross that
-/// `.await` as a `'static`-free trait object without a lifetime higher-rank
-/// bound. The clone is the one piece of this prototype's async path that
-/// costs more than the sync path would for the same mutation; the boxed
-/// future is the other. Both are deliberately paid only when an async hook
-/// is registered.
+/// An async `before_send` hook, for a hook that must do I/O, such as an
+/// external token refresh. It takes the request's headers, moved out of the
+/// request, and returns the headers to send, rather than borrowing through
+/// `HookRequestParts`: a borrow of the request cannot be held across the
+/// `.await` by a trait object without a higher rank lifetime bound. The
+/// boxed future is paid only when an async hook is registered.
 pub type AsyncBeforeSendHook =
     Arc<dyn Fn(HeaderMap) -> futures::future::BoxFuture<'static, HeaderMap> + Send + Sync>;
 
@@ -389,5 +385,127 @@ mod tests {
         let goose = user.get("/").await.unwrap();
         assert_eq!(goose.request.attempts, MAX_ATTEMPTS);
         mock.assert_calls(MAX_ATTEMPTS as usize);
+    }
+
+    /// A retry of a request whose body can't be cloned is refused like any
+    /// other: the request is sent once and a hook registered after the one
+    /// that asked still sees the response.
+    #[tokio::test]
+    async fn a_body_that_cannot_be_cloned_is_not_retried() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(httpmock::Method::PUT).path("/");
+            then.status(503);
+        });
+        let second_saw = Arc::new(AtomicU32::new(0));
+        let counter = second_saw.clone();
+        let mut user = user(&server)
+            .with_on_response_hook(
+                |_response, _user| ResponseOutcome::Retry {
+                    hide_this_attempt: false,
+                },
+                RetryPolicy::default(),
+            )
+            .with_on_response_hook(
+                move |_response, _user| {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    ResponseOutcome::Accept
+                },
+                RetryPolicy::default(),
+            );
+        // A body wrapped this way is streamed, so it can't be cloned.
+        let request_builder = user
+            .get_request_builder(&crate::goose::GooseMethod::Put, "/")
+            .unwrap()
+            .body(reqwest::Body::wrap(String::from("streamed")));
+        let request = crate::goose::GooseRequest::builder()
+            .set_request_builder(request_builder)
+            .build();
+        let goose = user.request(request).await.unwrap();
+        assert_eq!(goose.request.attempts, 1);
+        assert_eq!(second_saw.load(Ordering::Relaxed), 1);
+        mock.assert_calls(1);
+    }
+
+    /// The response a retry replaces is read to the end before the retry is
+    /// sent, so the retry goes out on the same connection rather than a
+    /// second one while the first is still busy with an unread body.
+    #[tokio::test]
+    async fn a_retry_reuses_the_connection() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+
+        // Larger than the client reads ahead, so it stays on the connection
+        // until read.
+        const BODY: usize = 256 * 1024;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(AtomicUsize::new(0));
+        {
+            let connections = connections.clone();
+            let requests = requests.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { return };
+                    connections.fetch_add(1, Ordering::SeqCst);
+                    let requests = requests.clone();
+                    std::thread::spawn(move || {
+                        let mut pending = Vec::new();
+                        let mut buffer = [0u8; 4096];
+                        loop {
+                            while !pending.windows(4).any(|w| w == b"\r\n\r\n") {
+                                match stream.read(&mut buffer) {
+                                    Ok(0) | Err(_) => return,
+                                    Ok(n) => pending.extend_from_slice(&buffer[..n]),
+                                }
+                            }
+                            let end = pending.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+                            pending.drain(..end + 4);
+                            let response = if requests.fetch_add(1, Ordering::SeqCst) == 0 {
+                                let mut r = format!(
+                                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\n\r\n",
+                                    BODY
+                                )
+                                .into_bytes();
+                                r.extend(std::iter::repeat_n(b'x', BODY));
+                                r
+                            } else {
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()
+                            };
+                            if stream.write_all(&response).is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+        }
+
+        let configuration = GooseConfiguration::parse_args_default(&[] as &[&str]).unwrap();
+        let retried = AtomicBool::new(false);
+        let mut user = GooseUser::single(
+            format!("http://{}", address).parse().unwrap(),
+            &configuration,
+        )
+        .unwrap()
+        .with_on_response_hook(
+            move |_response, _user| {
+                if retried.swap(true, Ordering::Relaxed) {
+                    ResponseOutcome::Accept
+                } else {
+                    ResponseOutcome::Retry {
+                        hide_this_attempt: false,
+                    }
+                }
+            },
+            RetryPolicy::default(),
+        );
+        let goose = user.get("/").await.unwrap();
+        assert_eq!(goose.request.attempts, 2);
+        assert_eq!(goose.request.status_code, 200);
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
     }
 }

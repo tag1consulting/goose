@@ -982,7 +982,7 @@ pub struct GooseRequestMetric {
     /// unless an `on_response` hook asked for (and was granted) a retry.
     /// See `src/docs/goose-book/src/design/request-hooks.md`.
     #[cfg(feature = "request-hooks")]
-    #[serde(default)]
+    #[serde(default = "one_attempt")]
     pub attempts: u32,
     /// Experimental, behind the `request-hooks` feature: microseconds a
     /// hook asked to mark as excludable from `response_time`, summed across
@@ -991,6 +991,13 @@ pub struct GooseRequestMetric {
     #[cfg(feature = "request-hooks")]
     #[serde(default)]
     pub hidden_time_us: u64,
+}
+
+/// What `attempts` reads as from a request log written without it: the
+/// request was sent once.
+#[cfg(feature = "request-hooks")]
+fn one_attempt() -> u32 {
+    1
 }
 
 impl GooseRequestMetric {
@@ -7064,6 +7071,20 @@ mod test {
         assert_eq!(std::mem::size_of::<GooseRequestMetric>(), 288);
         assert_eq!(std::mem::size_of::<TransactionMetric>(), 64);
         assert!(std::mem::size_of::<GooseMetric>() <= 120);
+    }
+
+    /// A request log line written without `attempts` and `hidden_time_us`
+    /// reads back as a request sent once, with nothing hidden.
+    #[test]
+    #[cfg(feature = "request-hooks")]
+    fn a_log_line_without_the_hook_fields_reads_as_one_attempt() {
+        let mut json = serde_json::to_value(make_test_request_metric()).unwrap();
+        let fields = json.as_object_mut().unwrap();
+        assert!(fields.remove("attempts").is_some());
+        assert!(fields.remove("hidden_time_us").is_some());
+        let metric: GooseRequestMetric = serde_json::from_value(json).unwrap();
+        assert_eq!(metric.attempts, 1);
+        assert_eq!(metric.hidden_time_us, 0);
     }
 
     #[test]

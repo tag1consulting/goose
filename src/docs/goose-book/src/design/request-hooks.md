@@ -129,13 +129,16 @@ and can apply itself to one scenario by reading the user's scenario name.
 Hooks are registered on the `GooseAttack`, once, and shared by every user
 through one `Arc`. Calling a hook needs one `Arc::clone` of the hook set,
 since the loop cannot borrow `self.hooks` while it passes `&mut self` to
-the hook. That is a few nanoseconds, paid only when a hook is registered.
+the hook. That is paid only when a hook is registered. Every user's clone
+counts on the same shared reference count, so with many users on many
+threads it may contend; no measurement here covers that.
 
 Hooks are synchronous. Every use case above is CPU work. An async
 `before_send` shape exists for a hook that must do I/O, such as refreshing
-a token: it takes an owned `HeaderMap` and returns it from a boxed future,
-because a borrow of the request cannot be held across the `.await`. That
-clone and the boxed future are paid only by a test that registers one. The
+a token: it takes the request's `HeaderMap`, moved out of the request
+rather than cloned, and returns it from a boxed future, because a borrow of
+the request cannot be held across the `.await`. The boxed future is paid
+only by a test that registers one. The
 prototype has this shape on `GooseUser` for the benchmark only; there is
 no `GooseAttack` method for it yet.
 
@@ -166,22 +169,30 @@ When an `on_response` hook returns `Retry`, Goose:
    `before_send` hook ran, and runs the `before_send` hooks on that copy.
    Each attempt so runs each hook once: a hook that appends a header or
    signs the request does it once per attempt. A hook can change headers on
-   a retry but not the body or URL. A body that cannot be cloned, such as a
-   stream, is not retried.
-4. Times the attempt with its own `Instant` pair. If the hook set
+   a retry but not the body or URL. A request whose body cannot be cloned,
+   such as a stream, is not retried: its `Retry` is refused like any other.
+4. Reads the body of the response it replaces to the end, so that
+   connection goes back to the pool and the retry can use it, rather than
+   holding it while the retry opens another. With `--drop-unread-bodies`
+   the body is dropped unread. This reading counts in `response_time`.
+5. Times the attempt with its own `Instant` pair. If the hook set
    `hide_this_attempt`, that measured time is added to `hidden_time_us`.
    The hook never supplies a duration, so it cannot report a wrong one.
-5. Runs the `on_response` hooks again on the new result.
+6. Runs the `on_response` hooks again on the new result.
 
 A refused `Retry` is logged at debug level and treated as `Accept`. The
 hooks run in registration order. An honored `Retry` stops the remaining
 hooks for that attempt, as its response is replaced; a refused one does
 not, so every hook sees the response that ends up final.
 
-Two known gaps: a hook's retry does not get resend on close, so a
-connection closed during a retry uses up an attempt; and the hidden time
+Three known gaps. A hook's retry does not get resend on close, so a
+connection closed during a retry uses up an attempt. The hidden time
 bracket starts after `before_send`, so a hidden retry's `before_send` time
-counts in `response_time` but not in `hidden_time_us`.
+counts in `response_time` but not in `hidden_time_us`. And a retry takes no
+throttle slot: with `--throttle-requests`, one slot can admit up to three
+sends, as one slot already admits a resend on close. Taking a slot per
+retry would put the throttle's wait inside the request's measured time,
+which is a choice still to make.
 
 `attempts` is a different number from the run's `resends` total. One hook
 attempt can include a resend on close underneath it.
@@ -284,8 +295,11 @@ let attack = GooseAttack::initialize()?
 ```
 
 Nothing existing changes: no signature of `GooseRequest`, `GooseResponse`,
-`Transaction`, `Scenario` or the macros. A test that registers no hook sees
-no change in behavior, output or timing. goose-eggs needs no change.
+`Transaction`, `Scenario` or the macros. A build without the feature is
+unchanged. With the feature on and no hook registered, behavior and timing
+are unchanged, but the JSON, raw and pretty request logs gain
+`attempts: 1` and `hidden_time_us: 0` on every line. goose-eggs needs no
+change.
 `GooseUser` also has `with_before_send_hook`, `with_before_send_hook_async`
 and `with_on_response_hook`, hidden from the documentation, for the
 benchmark example, which times one user outside a `GooseAttack`.
@@ -302,8 +316,10 @@ fixed, and there was no seventh round to confirm them.
 **The numbers come from a shared Linux cloud host, not dedicated
 hardware.** Comparisons between arms of the same run are more trustworthy
 than any arm's absolute figure. They were taken on the prototype before its
-cleanup, which removed `BeforeSendOutcome::FailWith` and moved the retry
-copy ahead of `before_send`; neither touches the zero hook path.
+cleanup. Since then `BeforeSendOutcome::FailWith` is gone, the retry copy
+is taken before `before_send`, an async hook's headers are moved rather
+than cloned, and a retry reads the replaced response's body. None of these
+touches the zero hook path; arms (f) and (g) would differ.
 
 End to end (`examples/bench_hooks.rs`, Linux only): one user built with
 `GooseUser::single`, with no `GooseAttack` and no throttle, sends 50
@@ -326,9 +342,14 @@ CPU per request and requests per second are different clocks: the second
 includes time waiting on loopback, which uses no CPU.
 
 Dispatch alone (`benches/hook_dispatch.rs`, criterion, release build, no
-network): the zero hook `is_empty` check takes 1.44 ns; one sync hook that
-inserts a header 196 ns; three 577 ns; five 985 ns; one async hook 677 ns,
-the extra being a `HeaderMap` clone and a boxed future.
+network): one sync hook that inserts a header took 196 ns; three 577 ns;
+five 985 ns; one async hook 677 ns, the extra being a `HeaderMap` clone the
+benchmark makes for its input and a boxed future. These call the hooks
+directly, without the `Arc::clone` of the hook set the real call site
+makes. The same run timed the zero hook `is_empty` check at 1.44 ns, but
+that benchmark's list was a constant the compiler could fold, so the figure
+does not measure a check of a list read at run time; the benchmark now
+hides the list from the optimizer.
 
 The bar was arm (b) within 0.5% of arm (a), and arm (c) adding under 0.3 µs.
 
@@ -337,8 +358,9 @@ The bar was arm (b) within 0.5% of arm (a), and arm (c) adding under 0.3 µs.
   of the 20 cycles, has a mean of −0.50 µs and a standard error of 2.65 µs,
   1.83% of (a). That is indistinguishable from zero, but the error is more
   than three times the 0.5% bar. The code argument is that (b) adds four
-  `is_empty` checks of about 1.4 ns each and a few assignments, far below
-  that noise. A pinned rerun must confirm it before a release quotes it.
+  `is_empty` checks, each a load and a compare, and a few assignments,
+  far below that noise. A pinned rerun must confirm it before a release
+  quotes it.
 - **Arm (g)** costs 19.75 µs more than (a), 13.6%, as one request in ten
   makes a second round trip.
 
@@ -356,7 +378,11 @@ cargo bench --bench hook_dispatch --features request-hooks
 ## Follow ups
 
 - **A pinned rerun on dedicated hardware**, before any release quotes the
-  zero hook cost.
+  zero hook cost, with the corrected `is_empty` benchmark, and a run with
+  hooks registered on many users at once, to see whether the shared
+  reference count of the hook set contends.
+- **The throttle for a hook's retry**: whether a retry takes a throttle
+  slot, and where its wait is counted.
 - **Fault injection.** A `before_send` hook could skip the send and stand
   in a transport error, which `on_response` and the retry loop would treat
   like a real one, under the same idempotency and attempt checks. Designed,

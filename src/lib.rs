@@ -2854,6 +2854,11 @@ impl GooseAttack {
                     .transpose()?,
                 self.users_gzip(),
             )?;
+            // The attack's request hooks apply to this user's requests too.
+            #[cfg(feature = "request-hooks")]
+            {
+                user.hooks = self.hooks.clone();
+            }
             let function = &t.function;
             let _ = function(&mut user).await;
             // Read any body the transaction dropped unread, as a user does.
@@ -2882,6 +2887,11 @@ impl GooseAttack {
                     .transpose()?,
                 self.users_gzip(),
             )?;
+            // The attack's request hooks apply to this user's requests too.
+            #[cfg(feature = "request-hooks")]
+            {
+                user.hooks = self.hooks.clone();
+            }
             let function = &t.function;
             let _ = function(&mut user).await;
             // Read any body the transaction dropped unread, as a user does.
