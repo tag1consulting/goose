@@ -942,7 +942,9 @@ async fn worker_reads_dropped_bodies() {
     // of its own, so a request can find the pool empty and open another. That
     // leaves a spare in the pool once the first connection is back, so each
     // further connection needs a connection's return held off for a whole
-    // request of its own. Half the requests is far above the 2 a busy machine
-    // has opened, and far below the 10 a worker that drops bodies unread opens.
+    // request of its own. Nothing bounds how long a return can be held off, so
+    // this is a margin, not a guarantee: half the requests is above the 3 a
+    // busy CI runner has opened, and below the 10 a worker that drops bodies
+    // unread always opens.
     assert!(opened < 10 / 2, "10 requests opened {} connections", opened);
 }
