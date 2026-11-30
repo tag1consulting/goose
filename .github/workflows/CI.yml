@@ -339,7 +339,7 @@ jobs:
     # Everything but what the gaggle job runs and needs no other feature: the Gaggle
     # process tests and the Gaggle library tests, GAGGLE_JOB_TESTS at the top of this
     # job. Every test target, tests/gaggle.rs among them, is still built here. The
-    # examples that run tests are those with `test = true` in Cargo.toml, umami only.
+    # examples that run tests are those with `test = true` in Cargo.toml, umami and sse.
     - name: 🔎 Test (all features)
       if: ${{ matrix.features == 'all-features' }}
       run: |
@@ -383,10 +383,10 @@ jobs:
 
     # Every test with `graph` in its name, and metrics_print_unlocked, which has
     # no test harness, so `cargo test graph` ran it too.
-    - name: 🔎 timezone-sensitive tests in non UTC (GMT-5)
+    - name: 🔎 timezone-sensitive tests in non UTC (Asia/Kolkata, UTC+05:30)
       if: ${{ matrix.features == 'all-features' }}
       env:
-        TZ: std +5
+        TZ: Asia/Kolkata
       run: |
         cargo nextest run --verbose --profile ci --all-features -E 'test(graph) | binary_id(goose::metrics_print_unlocked)'
         cargo test --verbose --all-features --doc graph
