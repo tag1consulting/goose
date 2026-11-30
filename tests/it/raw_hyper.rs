@@ -2,7 +2,10 @@
 //! `raw_post` and `GooseRequestBuilder::raw` record the same request metrics as
 //! the reqwest path, return the same `GooseResponse`, and send over one kept alive
 //! connection per user, plain or over TLS, with the user's cookies, the test's
-//! headers and body, and no redirects or gzip.
+//! headers and body, and no redirects or gzip. The tests also pin what one
+//! connection per user means for a raw response held unread, that a streamed
+//! body is never sent twice, that the throttle limits raw requests, and that a
+//! shared client's raw requests send no cookies.
 
 use httpmock::{
     Method::{DELETE, GET, HEAD, PATCH, POST, PUT},
@@ -742,4 +745,395 @@ async fn raw_timeout_covers_the_body_goose_reads() {
     tokio::time::timeout(std::time::Duration::from_secs(60), run_both)
         .await
         .expect("no user waits for good on a stalled body");
+}
+
+/// Starts an HTTP/1.1 server on a free local port that answers every request,
+/// on a kept alive connection, with a body of `length` bytes of `x`. Returns its
+/// base URL, the connections it accepted, and the requests it received.
+async fn start_sized_server(length: usize) -> (String, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let requests = Arc::new(AtomicUsize::new(0));
+    let (accepted, received) = (connections.clone(), requests.clone());
+    let mut response = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n").into_bytes();
+    response.resize(response.len() + length, b'x');
+    let response = Arc::new(response);
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            accepted.fetch_add(1, Ordering::SeqCst);
+            let (response, received) = (response.clone(), received.clone());
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                loop {
+                    let read = match socket.read(&mut buffer).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(read) => read,
+                    };
+                    request.extend_from_slice(&buffer[..read]);
+                    while let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        request.drain(..end + 4);
+                        received.fetch_add(1, Ordering::SeqCst);
+                        if socket.write_all(&response).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (format!("http://{address}"), connections, requests)
+}
+
+/// What [`raw_get_while_holding_one`] saw in one iteration: the second request's
+/// outcome and how long it took, then how many bytes of the held first body it
+/// read, or why it read none.
+type Held = (String, std::time::Duration, Result<usize, String>);
+
+/// Each iteration's [`Held`].
+static HELD: Mutex<Vec<Held>> = Mutex::new(Vec::new());
+
+/// Holds one raw response unread, sends a second raw request on the same user,
+/// then reads the held body.
+async fn raw_get_while_holding_one(user: &mut GooseUser) -> TransactionResult {
+    let first = user.raw_get_named("/", "held").await?;
+    let started = std::time::Instant::now();
+    let second = user.raw_get_named("/", "second").await;
+    let waited = started.elapsed();
+    let outcome = match second {
+        Ok(goose) => {
+            let response = goose.response?;
+            let status = response.status();
+            let _ = response.bytes().await;
+            format!("response {status}")
+        }
+        Err(e) => match *e {
+            TransactionError::RequestFailed { ref raw_request } => raw_request.error.clone(),
+            ref other => format!("other: {other}"),
+        },
+    };
+    let read = match first.response?.bytes().await {
+        Ok(bytes) => Ok(bytes.len()),
+        Err(e) => Err(format!("{e:?}")),
+    };
+    HELD.lock().unwrap().push((outcome, waited, read));
+    Ok(())
+}
+
+/// Runs [`raw_get_while_holding_one`] against a server answering bodies of
+/// `length` bytes, with a 200 ms timeout. Returns what each iteration saw, the
+/// metrics, and the connections and requests the server received.
+async fn hold_one_then_send(length: usize) -> (Vec<Held>, GooseMetrics, usize, usize) {
+    HELD.lock().unwrap().clear();
+    let (host, connections, requests) = start_sized_server(length).await;
+    let run = run_with(
+        &host,
+        transaction!(raw_get_while_holding_one),
+        &["--timeout", "0.2"],
+    );
+    // Six timeouts of 200 ms at most, with plenty of room on a busy machine.
+    let metrics = tokio::time::timeout(std::time::Duration::from_secs(5), run)
+        .await
+        .expect("no raw request waits past its timeout");
+    let held = HELD.lock().unwrap().clone();
+    (
+        held,
+        metrics,
+        connections.load(Ordering::SeqCst),
+        requests.load(Ordering::SeqCst),
+    )
+}
+
+#[tokio::test]
+#[serial(raw_hyper)]
+/// A user has one raw connection, which sends a request only once the last
+/// response's body is read to the end or dropped. hyper reads one chunk of a
+/// body ahead, so a held response whose whole body came in that chunk, here 16
+/// bytes, holds nothing up: the next raw request goes out at once, on the same
+/// connection.
+async fn a_held_small_raw_response_does_not_stall_the_next() {
+    let (held, metrics, connections, requests) = hold_one_then_send(BODY.len()).await;
+    assert_eq!(held.len(), ITERATIONS);
+    for (outcome, _, read) in held.iter() {
+        assert_eq!(outcome, "response 200 OK");
+        assert_eq!(read, &Ok(BODY.len()));
+    }
+    assert_eq!(metrics.requests.get("GET second").unwrap().fail_count, 0);
+    assert_eq!(connections, 1);
+    assert_eq!(requests, 2 * ITERATIONS);
+}
+
+#[tokio::test]
+#[serial(raw_hyper)]
+/// A raw request sent while the test holds an earlier raw response whose body
+/// has not all arrived, here 1 MiB, waits for that body to be read or dropped
+/// until its timeout passes, then fails as timed out, never sent; reqwest would
+/// open a second connection instead. By then the held response's own timeout,
+/// which started earlier, has passed too, so reading its body fails as well.
+/// This pins what the Book's Raw Hyper Client page describes.
+async fn a_held_large_raw_response_stalls_the_next_until_its_timeout() {
+    const LENGTH: usize = 1024 * 1024;
+    let (held, metrics, connections, requests) = hold_one_then_send(LENGTH).await;
+    assert_eq!(held.len(), ITERATIONS);
+    for (outcome, waited, read) in held.iter() {
+        assert_eq!(outcome, "request timed out after 200 ms: second");
+        assert!(
+            *waited >= std::time::Duration::from_millis(200),
+            "{:?}",
+            waited
+        );
+        // The held body's own timeout, which started with its request, has passed.
+        let error = read.as_ref().expect_err("the held body timed out");
+        assert!(error.contains("source: Timeout(200ms)"), "{}", error);
+    }
+    let second = metrics.requests.get("GET second").unwrap();
+    assert_eq!(second.success_count, 0);
+    assert_eq!(second.fail_count, ITERATIONS);
+    assert_eq!(metrics.requests.get("GET held").unwrap().fail_count, 0);
+    // The second request never went out, and the timeout dropped the connection
+    // it waited on: one connection and one request for each iteration.
+    assert_eq!(connections, ITERATIONS);
+    assert_eq!(requests, ITERATIONS);
+}
+
+/// Starts a server that, on each connection, answers the first request with
+/// [`BODY`] and keeps the connection alive, then reads the next request's head and
+/// closes without a byte. Returns its base URL, the connections it accepted, and
+/// the request line of every request head it read.
+async fn start_close_second_server() -> (String, Arc<AtomicUsize>, Heads) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let lines: Heads = Arc::new(Mutex::new(Vec::new()));
+    let (accepted, seen) = (connections.clone(), lines.clone());
+    tokio::spawn(async move {
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{BODY}",
+            BODY.len()
+        );
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            accepted.fetch_add(1, Ordering::SeqCst);
+            let (response, seen) = (response.clone(), seen.clone());
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                let mut answered = false;
+                loop {
+                    let read = match socket.read(&mut buffer).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(read) => read,
+                    };
+                    request.extend_from_slice(&buffer[..read]);
+                    if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head: Vec<u8> = request.drain(..end + 4).collect();
+                        let line = String::from_utf8_lossy(&head)
+                            .lines()
+                            .next()
+                            .unwrap_or_default()
+                            .to_string();
+                        seen.lock().unwrap().push(line);
+                        if answered {
+                            // Closes the kept alive connection unanswered.
+                            return;
+                        }
+                        answered = true;
+                        if socket.write_all(response.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        // The first request had no body.
+                        request.clear();
+                    }
+                }
+            });
+        }
+    });
+    (format!("http://{address}"), connections, lines)
+}
+
+/// A raw GET, then a raw PUT with a streamed body, which can't be sent twice.
+async fn raw_get_then_streamed_put(user: &mut GooseUser) -> TransactionResult {
+    let _ = user.raw_get("/first").await?.discard_body().await;
+    let body = reqwest::Body::wrap(http_body_util::Full::new(bytes::Bytes::from_static(
+        b"streamed",
+    )));
+    let request_builder = user
+        .get_request_builder(&GooseMethod::Put, "/stream")?
+        .body(body);
+    let request = GooseRequest::builder()
+        .set_request_builder(request_builder)
+        .name("stream")
+        .raw(true)
+        .build();
+    match user.request(request).await {
+        Ok(_) => FAILED.lock().unwrap().push("no error".to_string()),
+        Err(e) => match *e {
+            TransactionError::RequestFailed { ref raw_request } => {
+                FAILED.lock().unwrap().push(raw_request.error.clone())
+            }
+            ref other => FAILED.lock().unwrap().push(format!("other: {other}")),
+        },
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[serial(raw_hyper)]
+/// A PUT is idempotent, so one whose kept alive connection closes before the
+/// response would be sent again on a new connection; with a streamed body it
+/// can't be, so it fails with the error saying so, is recorded as failed, and
+/// never reaches the server a second time: no new connection carries it.
+async fn a_streamed_body_is_not_sent_again() {
+    FAILED.lock().unwrap().clear();
+    let (host, connections, lines) = start_close_second_server().await;
+    let metrics = run(&host, transaction!(raw_get_then_streamed_put)).await;
+
+    let failed = FAILED.lock().unwrap().clone();
+    assert_eq!(failed.len(), ITERATIONS);
+    for error in failed.iter() {
+        assert!(
+            error.ends_with("; a streamed body can't be sent again: stream"),
+            "{}",
+            error
+        );
+    }
+    let put = metrics.requests.get("PUT stream").expect("PUT recorded");
+    assert_eq!(put.success_count, 0);
+    assert_eq!(put.fail_count, ITERATIONS);
+    assert_eq!(metrics.requests.get("GET /first").unwrap().fail_count, 0);
+
+    // Each iteration: one connection, its GET answered and its PUT closed on. A
+    // PUT sent again would arrive first on a connection of its own.
+    assert_eq!(connections.load(Ordering::SeqCst), ITERATIONS);
+    let lines = lines.lock().unwrap().clone();
+    let expected: Vec<&str> = ["GET /first HTTP/1.1", "PUT /stream HTTP/1.1"]
+        .iter()
+        .cycle()
+        .take(2 * ITERATIONS)
+        .copied()
+        .collect();
+    assert_eq!(lines, expected);
+}
+
+/// A raw GET and a reqwest GET.
+async fn raw_and_reqwest_get(user: &mut GooseUser) -> TransactionResult {
+    let _ = user.raw_get_named("/", "raw").await?.discard_body().await;
+    let _ = user.get_named("/", "reqwest").await?.discard_body().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[serial(raw_hyper)]
+/// `--throttle-requests` limits raw requests as it limits reqwest requests: two
+/// users, each sending a raw and a reqwest request in turn as fast as they can
+/// against a local server, send at most 10 a second together, about as many of
+/// each kind, where unthrottled they would send thousands.
+async fn the_throttle_limits_raw_requests() {
+    let (host, _, _) = start_server(false).await;
+    let args = [
+        "--host",
+        &host,
+        "--users",
+        "2",
+        "--increase-rate",
+        "100",
+        "--run-time",
+        "2",
+        "--throttle-requests",
+        "10",
+        "--co-mitigation",
+        "disabled",
+        "--quiet",
+        "--no-telnet",
+    ];
+    let configuration = GooseConfiguration::parse_args_default(&args).unwrap();
+    let scenario = scenario!("Raw").register_transaction(transaction!(raw_and_reqwest_get));
+    let metrics = common::build_load_test(configuration, vec![scenario], None, None)
+        .execute()
+        .await
+        .unwrap();
+
+    let count = |name: &str| {
+        let request = metrics.requests.get(name).expect("recorded");
+        request.success_count + request.fail_count
+    };
+    let (raw, reqwest) = (count("GET raw"), count("GET reqwest"));
+    // 10 a second over a 2 second run is 20, and a run never ends exactly on
+    // time: the bound leaves room for that, far below an unthrottled run.
+    assert!(raw + reqwest <= 30, "raw {}, reqwest {}", raw, reqwest);
+    assert!(raw >= 5, "raw {}, reqwest {}", raw, reqwest);
+    // Each user alternates, so the two kinds differ by at most one per user.
+    assert!(
+        raw.abs_diff(reqwest) <= 2,
+        "raw {}, reqwest {}",
+        raw,
+        reqwest
+    );
+}
+
+/// Logs in over reqwest, then requests a page raw twice.
+async fn login_then_raw_twice(user: &mut GooseUser) -> TransactionResult {
+    let _ = user.get("/login").await?.discard_body().await;
+    let _ = user.raw_get("/page").await?.discard_body().await;
+    let _ = user.raw_get("/page").await?.discard_body().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[serial(raw_hyper)]
+/// With a client every user shares (`set_client_builder_without_cookies`), raw
+/// requests send no cookies, neither the one a reqwest response set nor the one
+/// a raw response set, as the shared client keeps none either; they still send
+/// the user agent the builder set.
+async fn raw_requests_with_a_shared_client_send_no_cookies() {
+    let server = MockServer::start();
+    let login = server.mock(|when, then| {
+        when.method(GET).path("/login").cookie_missing("session");
+        then.status(200).header("Set-Cookie", "session=abc; Path=/");
+    });
+    let page = server.mock(|when, then| {
+        when.method(GET)
+            .path("/page")
+            .header("user-agent", "shared-raw")
+            .cookie_missing("session")
+            .cookie_missing("raw");
+        then.status(200).header("Set-Cookie", "raw=1; Path=/");
+    });
+
+    let iterations = ITERATIONS.to_string();
+    let host = server.base_url();
+    let args = [
+        "--host",
+        &host,
+        "--users",
+        "1",
+        "--increase-rate",
+        "1",
+        "--iterations",
+        &iterations,
+        "--co-mitigation",
+        "disabled",
+        "--quiet",
+        "--no-telnet",
+    ];
+    let configuration = GooseConfiguration::parse_args_default(&args).unwrap();
+    let scenario = scenario!("Raw").register_transaction(transaction!(login_then_raw_twice));
+    let metrics = common::build_load_test(configuration, vec![scenario], None, None)
+        .set_client_builder_without_cookies(
+            goose::client::GooseClientBuilder::new()
+                .without_cookies()
+                .user_agent("shared-raw"),
+        )
+        .unwrap()
+        .execute()
+        .await
+        .unwrap();
+
+    login.assert_calls(ITERATIONS);
+    page.assert_calls(2 * ITERATIONS);
+    let page = metrics.requests.get("GET /page").unwrap();
+    assert_eq!(page.success_count, 2 * ITERATIONS);
+    assert_eq!(page.fail_count, 0);
 }

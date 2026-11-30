@@ -1885,9 +1885,14 @@ impl GooseUser {
     /// that has to get the most requests out of one machine.
     ///
     /// Each user opens one HTTP/1.1 connection with its first raw request, plain or
-    /// over rustls, and keeps it alive. A raw request carries the user's cookies and
-    /// stores the cookies the server sets, in the jar the user's reqwest client uses,
-    /// unless the load test built that client itself. It sends `Host`,
+    /// over rustls, and keeps it alive. That connection sends the next raw request
+    /// only once the last raw response's body is read to the end or dropped: a raw
+    /// request sent while the test holds an earlier raw response with a body hyper
+    /// has not yet received in full waits out its timeout and fails. A raw request
+    /// carries the user's cookies and stores the cookies the server sets, in the jar
+    /// the user's reqwest client uses, except with a client the load test built
+    /// itself or a client every user shares, which send no cookies on raw requests.
+    /// It sends `Host`,
     /// `User-Agent` and `Accept: */*`, as reqwest does, but no `Accept-Encoding`:
     /// there is no decompression. It follows no redirect, uses no proxy, and never
     /// speaks HTTP/2. Goose's request timeout covers the whole exchange, the body
@@ -1954,7 +1959,9 @@ impl GooseUser {
     }
 
     /// [`post`](Self::post) over the user's raw hyper connection: see
-    /// [`raw_get`](Self::raw_get). A body that is a stream, rather than in memory, is
+    /// [`raw_get`](Self::raw_get), which also says what to watch for: a raw
+    /// response held unread, and cookies with a client the load test built or
+    /// shares. A body that is a stream, rather than in memory, is
     /// sent once, never again on a new connection.
     ///
     /// # Example
@@ -4473,6 +4480,11 @@ impl<'a> GooseRequestBuilder<'a> {
     /// its reqwest client: one HTTP/1.1 connection per user, with the user's
     /// cookies, but no redirects, decompression, proxies or HTTP/2. Only with
     /// Goose's `raw-hyper` feature. See [`GooseUser::raw_get`].
+    ///
+    /// Read or drop a raw response before the user's next raw request: while the
+    /// test holds one whose body has not all arrived, the next raw request waits
+    /// out its timeout and fails. With a client the load test built itself, or one
+    /// every user shares, raw requests send no cookies.
     ///
     /// Headers, a body, query parameters and a timeout of the request's own come
     /// from a reqwest [`RequestBuilder`] given with
