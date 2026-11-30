@@ -689,14 +689,10 @@ struct GooseAttackRunState {
     /// Optional unbounded sender from all [`GooseUser`](./goose/struct.GooseUser.html)s
     /// to logger thread, if enabled.
     all_threads_logger_tx: GooseLoggerTx,
-    /// Optional receiver for all [`GooseUser`](./goose/struct.GooseUser.html)s from
-    /// throttle thread, if enabled.
-    throttle_threads_tx: Option<flume::Sender<bool>>,
-    /// Optional sender for throttle thread, if enabled.
-    parent_to_throttle_tx: Option<flume::Sender<bool>>,
-    /// The throttle thread's rate, which a Controller or the dashboard
-    /// changes while the run goes on, if enabled.
-    throttle_rate: Option<throttle::ThrottleRate>,
+    /// The throttle every [`GooseUser`](./goose/struct.GooseUser.html) shares, if
+    /// enabled. A Controller, the dashboard or a Gaggle manager changes its
+    /// rate while the run goes on, through `GooseThrottle::set_rate`.
+    throttle: Option<throttle::GooseThrottle>,
     /// The throttle the run started with, 0 without one: a running throttle
     /// changes only its rate.
     throttle_started: usize,
@@ -2279,33 +2275,15 @@ impl GooseAttack {
         self.configuration.host().map(str::to_string)
     }
 
-    // Helper to spawn a throttle thread if configured. The throttle thread opens
-    // a bounded channel to control how quickly [`GooseUser`](./goose/struct.GooseUser.html)
-    // threads can make requests.
-    async fn setup_throttle(
-        &self,
-    ) -> (
-        // A channel used by [`GooseUser`](./goose/struct.GooseUser.html)s to throttle requests.
-        Option<flume::Sender<bool>>,
-        // A channel used by parent to tell throttle the load test is complete.
-        Option<flume::Sender<bool>>,
-        // The rate the throttle thread drains at, changed while running.
-        Option<throttle::ThrottleRate>,
-    ) {
+    // Helper to start the throttle if configured: it controls how quickly
+    // [`GooseUser`](./goose/struct.GooseUser.html)s can make requests.
+    fn setup_throttle(&self) -> Option<throttle::GooseThrottle> {
         // If the throttle isn't enabled, return immediately.
         let throttle_requests = self.configuration.throttle_requests();
         if throttle_requests == 0 {
-            return (None, None, None);
+            return None;
         }
-
-        // The users send a token into the throttle's channel before each
-        // request; the throttle drains it at the live rate.
-        let throttle = throttle::start(throttle_requests);
-        (
-            Some(throttle.users),
-            Some(throttle.stop),
-            Some(throttle.rate),
-        )
+        Some(throttle::start(throttle_requests))
     }
 
     // Helper to optionally spawn a telnet and/or WebSocket Controller thread. The Controller
@@ -2458,6 +2436,7 @@ impl GooseAttack {
         goose_attack_run_state: &mut GooseAttackRunState,
     ) -> Result<(), GooseError> {
         let mut series_requests = Vec::new();
+        let mut whole_run_requests = Vec::new();
         let mut pending_snapshot: Option<(
             tokio::sync::oneshot::Sender<metrics::DashboardSnapshot>,
             Option<metrics::dashboard_snapshot::HeatmapCursor>,
@@ -2485,6 +2464,9 @@ impl GooseAttack {
                         respond,
                     }) => {
                         series_requests.push((method, name, since, respond));
+                    }
+                    Ok(dashboard::DashboardRequest::WholeRun { request, respond }) => {
+                        whole_run_requests.push((request, respond));
                     }
                     Err(flume::TryRecvError::Empty) => break,
                     Err(flume::TryRecvError::Disconnected) => {
@@ -2593,6 +2575,53 @@ impl GooseAttack {
                         since,
                     );
                     let _ = respond.send(series);
+                }
+                Err(_) => {
+                    // Other command variants cannot appear here.
+                    debug!("[dashboard]: metrics processor unavailable");
+                }
+            }
+        }
+
+        // And each whole run view, the same way.
+        for (request, respond) in whole_run_requests {
+            if respond.is_closed() {
+                continue;
+            }
+            let started = self
+                .metrics
+                .history
+                .first()
+                .map_or_else(jiff::Timestamp::now, |step| step.timestamp);
+            match goose_attack_run_state
+                .metrics_cmd_tx
+                .send(MetricsCommand::GetWholeRun {
+                    request,
+                    series_elapsed_secs: self.series_elapsed_secs(),
+                    started,
+                    respond,
+                }) {
+                Ok(()) => {}
+                // Processor gone (e.g. Idle after control Stop): answer from
+                // main-loop state, as for snapshots.
+                Err(flume::SendError(MetricsCommand::GetWholeRun {
+                    request,
+                    series_elapsed_secs,
+                    started,
+                    respond,
+                })) => {
+                    let co_active = self
+                        .metrics
+                        .coordinated_omission_metrics
+                        .as_ref()
+                        .is_some_and(|m| m.has_events());
+                    let body = self.graph_data.whole_run_body(
+                        request,
+                        series_elapsed_secs,
+                        co_active,
+                        started,
+                    );
+                    let _ = respond.send(body);
                 }
                 Err(_) => {
                     // Other command variants cannot appear here.
@@ -2946,9 +2975,7 @@ impl GooseAttack {
             shutdown_rx,
             logger_handle: None,
             all_threads_logger_tx: None,
-            throttle_threads_tx: None,
-            parent_to_throttle_tx: None,
-            throttle_rate: None,
+            throttle: None,
             throttle_started: 0,
             controller_channel_rx,
             dashboard_control_rx,
@@ -3163,12 +3190,10 @@ impl GooseAttack {
                     .logger
                     .clone_from(&goose_attack_run_state.all_threads_logger_tx);
 
-                // Copy the GooseUser-throttle receiver channel, used by all threads.
-                thread_user.throttle = if self.configuration.throttle_requests() > 0 {
-                    Some(goose_attack_run_state.throttle_threads_tx.clone().unwrap())
-                } else {
-                    None
-                };
+                // The throttle, shared by all users.
+                thread_user
+                    .throttle
+                    .clone_from(&goose_attack_run_state.throttle);
 
                 // The worker data hook's bytes, shared by every user.
                 thread_user.worker_data.clone_from(&self.worker_data);
@@ -3336,9 +3361,10 @@ impl GooseAttack {
             // Subtract 1 from len() as it starts at 1 while current starts at 0.
             && self.test_plan.current >= self.test_plan.steps.len() - 1
         {
-            // If throttle is enabled, tell throttle thread the load test is over.
-            if let Some(throttle_tx) = goose_attack_run_state.parent_to_throttle_tx.clone() {
-                let _ = throttle_tx.send(false);
+            // If throttle is enabled, tell it the load test is over: every
+            // user waiting on it wakes and cancels its request.
+            if let Some(throttle) = goose_attack_run_state.throttle.as_ref() {
+                throttle.stop();
             }
 
             // Take the users vector out of the GooseAttackRunState object so it can be
@@ -4247,18 +4273,15 @@ impl GooseAttack {
         goose_attack_run_state.logger_handle = logger_handle;
         goose_attack_run_state.all_threads_logger_tx = all_threads_logger_tx;
 
-        // If enabled, spawn a throttle thread: a Gaggle manager has no users
-        // to throttle, its workers each throttle their share.
+        // If enabled, start the throttle: a Gaggle manager has no users to
+        // throttle, its workers each throttle their share.
         goose_attack_run_state.throttle_started = self.configuration.throttle_requests();
-        let (throttle_threads_tx, parent_to_throttle_tx, throttle_rate) =
-            if self.is_gaggle_manager() {
-                (None, None, None)
-            } else {
-                self.setup_throttle().await
-            };
-        goose_attack_run_state.throttle_threads_tx = throttle_threads_tx;
-        goose_attack_run_state.parent_to_throttle_tx = parent_to_throttle_tx;
-        goose_attack_run_state.throttle_rate = throttle_rate;
+        let throttle = if self.is_gaggle_manager() {
+            None
+        } else {
+            self.setup_throttle()
+        };
+        goose_attack_run_state.throttle = throttle;
 
         // A new run counts its requests from zero: the atomic counters
         // outlive the processor, and batches from the last run's users are
@@ -4443,7 +4466,6 @@ impl GooseAttack {
                         self.metrics
                             .history
                             .push(TestPlanHistory::step(TestPlanStepAction::Increasing, 0));
-                        //self.graph_data.set_starting(jiff::Timestamp::now());
                         self.set_attack_phase(goose_attack_run_state, AttackPhase::Increase);
                     }
                 }
