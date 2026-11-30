@@ -10,6 +10,9 @@
 //! Goose reads to the end any body a transaction drops unread, which on a stream
 //! would never finish.
 //!
+//! A user whose connection fails waits `RETRY_DELAY` before it tries again, so a
+//! server that is down or broken is not hit as fast as the user can reconnect.
+//!
 //! ```text
 //! cargo run --example sse -- --host http://localhost:8080 --users 10 --run-time 1m
 //! ```
@@ -48,6 +51,9 @@ const STREAM_TIMEOUT: Duration = EVENT_TIMEOUT.saturating_mul(EVENTS_PER_CONNECT
 /// The most bytes a user holds of an event not yet complete, so a server that never
 /// ends an event cannot grow the buffer without bound.
 const MAX_EVENT_BYTES: usize = 64 * 1024;
+/// How long a user waits after a failed connection or stream before opening the
+/// next one. A stream that succeeds is followed by the next at once.
+const RETRY_DELAY: Duration = Duration::from_secs(1);
 /// The UTF-8 byte order mark a stream may start with.
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -63,13 +69,23 @@ async fn main() -> Result<(), GooseError> {
 
 /// One scenario, with one transaction that runs repeatedly as long as the load test
 /// is running. There is no wait time: a user opens its next stream as soon as it has
-/// closed the last one.
+/// closed the last one, or `RETRY_DELAY` after the last one failed.
 fn sse_scenario() -> Scenario {
     scenario!("SseUser").register_transaction(transaction!(read_events).set_name("events"))
 }
 
-/// Opens the event stream, checks it is one, and reads `EVENTS_PER_CONNECTION` events.
+/// Opens the event stream and reads it, waiting `RETRY_DELAY` before returning if
+/// that failed, so a failing server is not retried in a tight loop.
 async fn read_events(user: &mut GooseUser) -> TransactionResult {
+    let result = open_and_read_events(user).await;
+    if result.is_err() {
+        tokio::time::sleep(RETRY_DELAY).await;
+    }
+    result
+}
+
+/// Opens the event stream, checks it is one, and reads `EVENTS_PER_CONNECTION` events.
+async fn open_and_read_events(user: &mut GooseUser) -> TransactionResult {
     let started = Instant::now();
 
     // Ask for an event stream, uncompressed: Goose asks for gzip unless the request
@@ -102,18 +118,21 @@ async fn read_events(user: &mut GooseUser) -> TransactionResult {
     if !is_event_stream(content_type) {
         return user.set_failure("not text/event-stream", &mut goose.request, None, None);
     }
-    if response.headers().contains_key("Content-Encoding") {
+    if !is_unencoded(response.headers()) {
         return user.set_failure("stream is encoded", &mut goose.request, None, None);
     }
 
-    // Read the events, then drop the response, which closes the connection.
+    // Read the events, then drop the response, which closes the connection. A stream
+    // that succeeds is recorded with the response's status; one that fails with no
+    // status, as the failure is the stream's, not the response's.
+    let status = response.status().as_u16();
     let result = read_stream(response).await;
     user.record_custom_request_duration(
         "SSE",
         "events (stream)",
         started.elapsed(),
         result.is_ok(),
-        Some(200),
+        result.is_ok().then_some(status),
         result.err(),
     )
     .await?;
@@ -129,6 +148,17 @@ async fn read_events(user: &mut GooseUser) -> TransactionResult {
 fn is_event_stream(content_type: &str) -> bool {
     let media_type = content_type.split(';').next().unwrap_or("");
     media_type.trim().eq_ignore_ascii_case("text/event-stream")
+}
+
+/// Whether the body is not encoded: no `Content-Encoding` header, or only
+/// `identity`, in any case. A value that is not valid header text counts as encoded.
+fn is_unencoded(headers: &reqwest::header::HeaderMap) -> bool {
+    headers.get_all("Content-Encoding").iter().all(|value| {
+        value
+            .to_str()
+            .map(|value| value.trim().eq_ignore_ascii_case("identity"))
+            .unwrap_or(false)
+    })
 }
 
 /// Reads the stream until it has seen `EVENTS_PER_CONNECTION` events, or returns why
@@ -390,6 +420,28 @@ mod tests {
         assert!(!is_event_stream(""));
     }
 
+    #[test]
+    fn checks_the_content_encoding() {
+        use reqwest::header::{HeaderMap, HeaderValue};
+        let with = |values: &[&[u8]]| {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append("Content-Encoding", HeaderValue::from_bytes(value).unwrap());
+            }
+            is_unencoded(&headers)
+        };
+        assert!(with(&[]));
+        assert!(with(&[b"identity"]));
+        assert!(with(&[b" Identity "]));
+        assert!(with(&[b"identity", b"IDENTITY"]));
+        assert!(!with(&[b"gzip"]));
+        assert!(!with(&[b"identity, gzip"]));
+        assert!(!with(&[b"identity", b"gzip"]));
+        assert!(!with(&[b""]));
+        // Not valid header text.
+        assert!(!with(&[b"identity\xff"]));
+    }
+
     /// A response whose whole body arrives as one chunk, then ends.
     fn one_chunk(body: Vec<u8>) -> reqwest::Response {
         reqwest::Response::from(http::Response::new(body))
@@ -433,9 +485,10 @@ mod tests {
         );
     }
 
-    /// Serves `GET` with a `text/event-stream` response that never ends, whose body
-    /// `body` writes; returns the server's address.
-    async fn serve<F, Fut>(body: F) -> String
+    /// Serves `GET` with a `text/event-stream` response that never ends, with the
+    /// headers in `extra_headers`, each ending `\r\n`, and a body `body` writes;
+    /// returns the server's address.
+    async fn serve<F, Fut>(extra_headers: &'static str, body: F) -> String
     where
         F: Fn(TcpStream) -> Fut + Send + Copy + 'static,
         Fut: std::future::Future<Output = std::io::Result<()>> + Send,
@@ -454,10 +507,13 @@ mod tests {
                             Ok(n) => request.extend_from_slice(&buf[..n]),
                         }
                     }
-                    let headers = "HTTP/1.1 200 OK\r\n\
+                    let headers = format!(
+                        "HTTP/1.1 200 OK\r\n\
                         Content-Type: text/event-stream\r\n\
                         Cache-Control: no-cache\r\n\
-                        Transfer-Encoding: chunked\r\n\r\n";
+                        Transfer-Encoding: chunked\r\n\
+                        {extra_headers}\r\n"
+                    );
                     if stream.write_all(headers.as_bytes()).await.is_ok() {
                         let _ = body(stream).await;
                     }
@@ -532,7 +588,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn reads_an_endless_stream() {
-        let host = serve(events).await;
+        let host = serve("", events).await;
         let metrics = run(&host, &[]).await;
 
         let request = metrics.requests.get("GET events").unwrap();
@@ -557,11 +613,17 @@ mod tests {
         let transaction = &metrics.transactions[0][0];
         assert!(transaction.fail_count > 0);
         assert_eq!(transaction.success_count, 0);
+        // Each failure waits RETRY_DELAY before the next attempt.
+        assert!(
+            request.fail_count <= 3,
+            "{} attempts in 2 seconds",
+            request.fail_count
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn fails_a_stream_with_no_blank_line() {
-        let host = serve(no_blank_line).await;
+        let host = serve("", no_blank_line).await;
         let metrics = run(&host, &[]).await;
 
         let request = metrics.requests.get("GET events").unwrap();
@@ -570,10 +632,42 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn accepts_identity_content_encoding() {
+        let host = serve("Content-Encoding: identity\r\n", events).await;
+        let metrics = run(&host, &[]).await;
+
+        let request = metrics.requests.get("GET events").unwrap();
+        assert!(request.success_count > 0);
+        assert_eq!(request.fail_count, 0);
+        let stream = metrics.requests.get("SSE events (stream)").unwrap();
+        assert!(stream.success_count > 0);
+        assert_eq!(stream.fail_count, 0);
+        // A stream that succeeds is counted under the response's status.
+        assert_eq!(
+            stream.status_code_counts.get(&200),
+            Some(&stream.success_count)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn records_no_status_for_a_failed_stream() {
+        let host = serve("", no_blank_line).await;
+        let metrics = run(&host, &[]).await;
+
+        let stream = metrics.requests.get("SSE events (stream)").unwrap();
+        assert!(stream.fail_count > 0);
+        assert_eq!(stream.success_count, 0);
+        // The response was a 200, but the stream failed: it is counted with no
+        // status, which Goose shows as 0, not under 200.
+        assert_eq!(stream.status_code_counts.get(&200), None);
+        assert_eq!(stream.status_code_counts.get(&0), Some(&stream.fail_count));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn outlives_the_client_timeout() {
         // Each connection takes about 1.5 seconds, longer than the 1 second client
         // timeout, and the run lasts long enough for at least two of them.
-        let host = serve(slow_events).await;
+        let host = serve("", slow_events).await;
         let metrics = run(&host, &["--timeout", "1", "--run-time", "4"]).await;
 
         let request = metrics.requests.get("GET events").unwrap();

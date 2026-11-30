@@ -7,12 +7,14 @@ The [`examples/sse.rs`](https://github.com/tag1consulting/goose/blob/main/exampl
 It defines one scenario, `SseUser`, with one transaction, `events`, and no wait time. Each time the transaction runs, the user:
 
 1. sends `GET /events` with `Accept: text/event-stream` and `Accept-Encoding: identity`, under the request name `events`;
-2. marks the request failed if the status is not 200, if `Content-Type` is not `text/event-stream` (in any case, with or without parameters such as `charset=utf-8`), or if the response has a `Content-Encoding`; a request that gets no response, such as a refused connection, fails the transaction too;
+2. marks the request failed if the status is not 200, if `Content-Type` is not `text/event-stream` (in any case, with or without parameters such as `charset=utf-8`), or if the response has a `Content-Encoding` other than `identity` (in any case), which means the body is not encoded; a request that gets no response, such as a refused connection, fails the transaction too;
 3. reads the stream until it has seen 10 events, then drops the response, which closes the connection, and the transaction runs again on a new one.
+
+When any of these fails, the user waits `RETRY_DELAY`, 1 second, before the transaction ends and runs again. Without it, a user facing a server that is down or broken would retry as fast as it could, sending thousands of requests a second and logging a warning for each. A stream that succeeds is followed by the next at once. The delay is inside the transaction, not a wait time on the scenario, which would slow down every reconnect.
 
 An event ends at a blank line, which the spec allows to be written `\n\n`, `\r\n\r\n` or `\r\r`. An event counts only if it has a `data:` line: a comment, a line that starts with `:`, is what servers send as a keep alive, and a block of comments alone is not an event. A UTF-8 byte order mark at the start of the stream is dropped, as the spec says. The example never logs what an event holds, as events can carry tokens or user data: it reports counts and errors only.
 
-The path, the number of events, the two caps below and the stream's own request timeout are constants at the top of the file: `EVENTS_PATH`, `EVENTS_PER_CONNECTION`, `EVENT_TIMEOUT`, `MAX_EVENT_BYTES` and `STREAM_TIMEOUT`.
+The path, the number of events, the two caps below, the stream's own request timeout and the delay after a failure are constants at the top of the file: `EVENTS_PATH`, `EVENTS_PER_CONNECTION`, `EVENT_TIMEOUT`, `MAX_EVENT_BYTES`, `STREAM_TIMEOUT` and `RETRY_DELAY`.
 
 ## Why `into_inner()`
 
@@ -26,7 +28,7 @@ A load test of your own that names `reqwest::Response` needs `reqwest` in its ow
 
 ## Uncompressed
 
-Goose asks for gzip unless a request sets its own `Accept-Encoding`, and a body taken with `into_inner()` is as it came over the wire, so a gzip stream would arrive compressed. The example sends `Accept-Encoding: identity`, and fails the request if the server sends a `Content-Encoding` anyway.
+Goose asks for gzip unless a request sets its own `Accept-Encoding`, and a body taken with `into_inner()` is as it came over the wire, so a gzip stream would arrive compressed. The example sends `Accept-Encoding: identity`, and fails the request if the server sends a `Content-Encoding` anyway, unless it is `identity`. A `Content-Encoding` that is not valid header text fails as encoded.
 
 ## The two caps
 
@@ -39,7 +41,7 @@ Each piece that arrives is added to the buffer, and only the new bytes are searc
 
 ## What the metrics measure
 
-Goose times the `events` request, `GET events` in the metrics, from sending it to the response headers, as it does every request: how long the server takes to open the stream. The example then records the time from sending the request to the tenth event with [`record_custom_request_duration`](https://docs.rs/goose/*/goose/goose/struct.GooseUser.html#method.record_custom_request_duration), as `SSE events (stream)`, which fails when the stream does. The `events` transaction's time is the whole connection, from the request to the tenth event, including the close.
+Goose times the `events` request, `GET events` in the metrics, from sending it to the response headers, as it does every request: how long the server takes to open the stream. The example then records the time from sending the request to the tenth event with [`record_custom_request_duration`](https://docs.rs/goose/*/goose/goose/struct.GooseUser.html#method.record_custom_request_duration), as `SSE events (stream)`, which fails when the stream does. A stream that succeeds is counted under the response's status, 200; one that fails is counted with no status, as the failure is the stream's, not the response's, and Goose shows no status as `[0]` in its status code tables, as it does for a request that got no response. The `events` transaction's time is the whole connection, from the request to the tenth event, including the close.
 
 ## Running it
 
@@ -71,7 +73,7 @@ Run with 20 users for 20 seconds against a small local server that writes an eve
 
 ## Tests
 
-The example's tests run with `cargo test --example sse`: unit tests of the function that finds the events in the buffer, of the `Content-Type` check, and of the stream reader on bodies that arrive whole, and four load tests with 1 user. Against a local server that sends an event every 20 ms and never ends its response, every request succeeds in 2 seconds; against one that sends an event every 150 ms, every request succeeds over 4 seconds with `--timeout 1`, which the stream outlives; against one that sends bytes with no blank line, every request fails on `MAX_EVENT_BYTES`; against a port nothing listens on, every request and transaction fails. Each must end within 10 seconds, which a stream left open would prevent.
+The example's tests run with `cargo test --example sse`: unit tests of the function that finds the events in the buffer, of the `Content-Type` and `Content-Encoding` checks, and of the stream reader on bodies that arrive whole, and six load tests with 1 user. Against a local server that sends an event every 20 ms and never ends its response, every request succeeds in 2 seconds, and also when the server sends `Content-Encoding: identity`, where every stream is counted under 200; against one that sends an event every 150 ms, every request succeeds over 4 seconds with `--timeout 1`, which the stream outlives; against one that sends bytes with no blank line, every request fails on `MAX_EVENT_BYTES`, and every `SSE events (stream)` is counted with no status, none under 200; against a port nothing listens on, every request and transaction fails, and the user makes at most 3 attempts in 2 seconds, as each waits `RETRY_DELAY`. Each must end within 10 seconds, which a stream left open would prevent.
 
 ## Complete Source Code
 
