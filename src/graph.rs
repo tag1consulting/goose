@@ -2141,8 +2141,8 @@ pub(crate) struct GraphData {
     /// arrived so far. `None` on one process, and once every worker finished
     /// or was lost.
     provisional_from: Option<usize>,
-    /// The dashboard's whole run view, every second that left the window
-    /// folded in once, at most 600 points a line.
+    /// The dashboard's whole run view: each second folded in once, after
+    /// it is 10 minutes old, at most 600 points a line.
     whole_run: Box<whole_run::WholeRunLines>,
 }
 

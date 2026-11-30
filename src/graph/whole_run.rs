@@ -3,16 +3,19 @@
 //! at most [`WHOLE_RUN_POINTS`] points each, folded as the heatmap's whole
 //! run columns are.
 //!
-//! Every run folds each second into one [`WholeRunLines`] once, when the
-//! second leaves the [`GRAPH_KEEP_SECS`] a dashboard only run keeps: a
-//! dashboard only run as it prunes the second, a run that keeps its graph
-//! data whole (a report will be written) when a whole run answer is next
-//! built, the second staying in its graph data. A second inside those 10
-//! minutes can still change, as a slow request is counted in the second it
-//! started, so an answer folds them into a copy of the lines, never into the
-//! lines. An answer so costs the seconds that left the window since the one
-//! before it, plus the seconds of the window, times the request names,
-//! however long the run.
+//! Every run folds each second into one [`WholeRunLines`] once, after the
+//! second is [`GRAPH_KEEP_SECS`] old (10 minutes): a dashboard only run as
+//! it prunes the second, a run that keeps its graph data whole (a report
+//! will be written) when the next whole run answer is built, the second
+//! staying in its graph data. A second younger than that can still change,
+//! as a slow request is counted in the second it started, so an answer
+//! folds those seconds into a copy of the lines, never into the lines. An
+//! answer so costs the seconds that aged past the 10 minutes since the one
+//! before it, plus the 10 minutes, times the request names, however long
+//! the run. A request counted more than 10 minutes after the second it
+//! started in, such as one from a Gaggle worker that far behind, misses
+//! the lines, as a dashboard only run has already pruned that second; the
+//! report's graphs still count it.
 
 use super::{GraphData, MovingAverage, TimeSeries, TimeSeriesValue};
 use crate::metrics::dashboard_snapshot::{WholeRunLines as WholeRunLinesBody, GRAPH_KEEP_SECS};
@@ -178,26 +181,27 @@ impl WholeRunLines {
         self.folded_through.is_some_and(|through| second <= through)
     }
 
-    /// Count a sample folded in (unit tests).
-    fn counted(&mut self) {
+    /// Whether a sample of `second` is still to fold in: false when it is
+    /// folded in already. Counts the samples to fold in unit tests.
+    fn takes(&mut self, second: usize) -> bool {
+        let takes = !self.holds(second);
         #[cfg(test)]
         {
-            self.folds += 1;
+            self.folds += usize::from(takes);
         }
+        takes
     }
 
     /// Fold the request count of `second`, unless it is folded in already.
     pub(super) fn add_requests(&mut self, second: usize, sample: &u32) {
-        if !self.holds(second) {
-            self.counted();
+        if self.takes(second) {
             self.requests.add(second, &count(sample));
         }
     }
 
     /// Fold the failure count of `second`, unless it is folded in already.
     pub(super) fn add_errors(&mut self, second: usize, sample: &u32) {
-        if !self.holds(second) {
-            self.counted();
+        if self.takes(second) {
             self.errors.add(second, &count(sample));
         }
     }
@@ -205,16 +209,14 @@ impl WholeRunLines {
     /// Fold the average response time of `second`, unless it is folded in
     /// already.
     pub(super) fn add_average(&mut self, second: usize, sample: &MovingAverage) {
-        if !self.holds(second) {
-            self.counted();
+        if self.takes(second) {
             self.average.add(second, &weighted(sample));
         }
     }
 
     /// Fold the users level of `second`, unless it is folded in already.
     pub(super) fn add_users(&mut self, second: usize, users: usize) {
-        if !self.holds(second) {
-            self.counted();
+        if self.takes(second) {
             self.users.add(second, &Level(Some(users as u64)));
             self.max_users = self.max_users.max(users as u64);
         }
@@ -323,14 +325,9 @@ impl GraphData {
     /// holds, which can still change, are folded into a copy.
     pub(crate) fn whole_run_lines(&mut self, last: usize) -> WholeRunLinesBody {
         // The seconds a dashboard only run would have pruned by now.
-        let keep = GRAPH_KEEP_SECS as usize;
-        if let Some(through) = self
-            .users_per_second
-            .last_absolute_second()
-            .and_then(|end| end.checked_sub(keep))
-        {
+        if let Some(through) = last.checked_sub(GRAPH_KEEP_SECS as usize) {
             let mut lines = std::mem::take(&mut self.whole_run);
-            self.fold_whole_run(&mut lines, through.min(last));
+            self.fold_whole_run(&mut lines, through);
             self.whole_run = lines;
         }
         let mut lines = (*self.whole_run).clone();
