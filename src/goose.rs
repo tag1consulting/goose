@@ -420,13 +420,8 @@ pub enum TransactionError {
         /// The [`GooseRequestMetric`](./struct.GooseRequestMetric.html) that failed.
         raw_request: Box<GooseRequestMetric>,
     },
-    /// The request was canceled. This happens when the throttle is enabled and the load
-    /// test finishes.
-    RequestCanceled {
-        /// Wraps a [`flume::SendError`](https://docs.rs/flume/*/flume/struct.SendError.html),
-        /// a [`GooseRequestMetric`](./struct.GooseRequestMetric.html) has not yet been constructed.
-        source: flume::SendError<bool>,
-    },
+    /// The load test ended while the request waited for the throttle.
+    RequestCanceled,
     /// There was an error sending the metrics for a request to the parent thread.
     MetricsFailed {
         /// Wraps a [`flume::SendError`](https://docs.rs/flume/*/flume/struct.SendError.html),
@@ -476,7 +471,7 @@ impl TransactionError {
                 raw_request.name,
                 raw_request.error
             ),
-            TransactionError::RequestCanceled { .. } => String::new(),
+            TransactionError::RequestCanceled => String::new(),
             error => error.to_string(),
         }
     }
@@ -490,7 +485,7 @@ impl TransactionError {
             TransactionError::Url(_) => "url::ParseError",
             TransactionError::Custom(_) => "custom error",
             TransactionError::RequestFailed { .. } => "request failed",
-            TransactionError::RequestCanceled { .. } => {
+            TransactionError::RequestCanceled => {
                 "request canceled because throttled load test ended"
             }
             TransactionError::MetricsFailed { .. } => "failed to send metrics to parent thread",
@@ -509,9 +504,6 @@ impl fmt::Display for TransactionError {
                 write!(f, "TransactionError: {} ({})", self.describe(), source)
             }
             TransactionError::Url(ref source) => {
-                write!(f, "TransactionError: {} ({})", self.describe(), source)
-            }
-            TransactionError::RequestCanceled { ref source } => {
                 write!(f, "TransactionError: {} ({})", self.describe(), source)
             }
             TransactionError::MetricsFailed { ref source } => {
@@ -534,7 +526,6 @@ impl std::error::Error for TransactionError {
         match *self {
             TransactionError::Reqwest(ref source) => Some(source),
             TransactionError::Url(ref source) => Some(source),
-            TransactionError::RequestCanceled { ref source } => Some(source),
             TransactionError::MetricsFailed { ref source } => Some(source),
             TransactionError::LoggerFailed { ref source } => Some(source.as_ref()),
             _ => None,
@@ -560,17 +551,6 @@ impl From<reqwest::Error> for Box<TransactionError> {
 impl From<url::ParseError> for TransactionError {
     fn from(err: url::ParseError) -> TransactionError {
         TransactionError::Url(err)
-    }
-}
-
-/// When the throttle is enabled and the load test ends, the throttle channel is
-/// shut down. This causes a
-/// [`flume::SendError`](https://docs.rs/flume/*/flume/struct.SendError.html),
-/// which gets automatically converted to `RequestCanceled`.
-/// [`RequestCanceled`](./enum.TransactionError.html#variant.RequestCanceled)
-impl From<flume::SendError<bool>> for TransactionError {
-    fn from(source: flume::SendError<bool>) -> TransactionError {
-        TransactionError::RequestCanceled { source }
     }
 }
 
@@ -1339,8 +1319,8 @@ pub struct GooseUser {
     pub config: GooseConfiguration,
     /// Channel to logger.
     pub logger: Option<flume::Sender<Option<GooseLog>>>,
-    /// Channel to throttle.
-    pub throttle: Option<flume::Sender<bool>>,
+    /// The throttle every user of the run shares, with `--throttle-requests`.
+    pub(crate) throttle: Option<crate::throttle::GooseThrottle>,
     /// Normal transactions are optionally throttled,
     /// [`test_start`](../struct.GooseAttack.html#method.test_start) and
     /// [`test_stop`](../struct.GooseAttack.html#method.test_stop) transactions are not.
@@ -2351,15 +2331,15 @@ impl GooseUser {
         let request_name = self.get_request_name(&request);
 
         // If throttle-requests is enabled...
-        if self.is_throttled && self.throttle.is_some() {
-            // ...wait until there's room to add a token to the throttle channel before proceeding.
+        if let (true, Some(throttle)) = (self.is_throttled, self.throttle.as_ref()) {
+            // ...wait for this request's slot before proceeding.
             debug!(
                 "[user {}]: waiting on throttle",
                 self.weighted_users_index + 1
             );
-            // Will result in TransactionError::RequestCanceled if this fails.
-            if let Err(e) = self.throttle.clone().unwrap().send_async(true).await {
-                return Err(Box::new(e.into()));
+            // TransactionError::RequestCanceled once the load test is over.
+            if let Err(stopped) = throttle.wait().await {
+                return Err(Box::new(stopped.into()));
             }
         };
 

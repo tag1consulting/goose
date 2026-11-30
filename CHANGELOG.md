@@ -1,6 +1,9 @@
 # Changelog
 
 ## 0.20.0-dev
+ - [#860](https://github.com/tag1consulting/goose/pull/860) the throttle (`--throttle-requests`) spaces requests evenly, `1 / rate` apart, instead of releasing them in 10 ms clumps from a million slot channel; it needs no background task and no filler tokens, and a rate changed while running applies at once, also to users already waiting
+    o **Breaking**: `GooseUser::throttle` is now crate private
+    o **Breaking**: `TransactionError::RequestCanceled` no longer carries a `flume::SendError`
  - [#850](https://github.com/tag1consulting/goose/pull/850) the JSON report gains `percentiles_over_time_ms`, each whole run heatmap column's p50, p95 and p99 for all requests and each request name, written with or without `--report-graph-data` and computed by the code the HTML heatmap uses; a dashboard only run (Save report off) now keeps the heatmap's whole run columns, and folds RPS, failures, users and the average into at most 600 points as they leave the 10 minute window; a Last 5 minutes / Whole run toggle switches every dashboard chart to the whole run, read from the new `GET /api/v1/whole-run`; `--no-percentiles-over-time` leaves out the table and the heatmap, and the line charts still offer both views. Closes #764
  - [#849](https://github.com/tag1consulting/goose/pull/849) a user whose command channel is closed exits: a user read a closed channel as no `Exit` yet, so when the run state was dropped without telling its users, as when a Gaggle worker lost its manager, an unthrottled user looped on `RequestCanceled` forever and could hang the library test run with all features (#821)
  - [#849](https://github.com/tag1consulting/goose/pull/849) the throttle unit tests run on tokio's paused clock and assert exact counts: they counted tokens against the wall clock, so a busy host that woke the drain task late failed them, as `sent over 2 s at 1,000 a second: 1866, want 2000 within 5%` (#821)
