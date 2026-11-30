@@ -277,8 +277,10 @@ impl GraphData {
     /// After a metrics reset, which restarts the rate series: the whole
     /// run lines' requests, failures and average restart too, as the
     /// report's graphs do. Users, a level over the whole run, stay, and so
-    /// does `folded_through`: the new rate series hold no second before the
-    /// reset, so none at or before it is left to fold.
+    /// does `folded_through`: it is 10 minutes before the last answer, so
+    /// the new rate series hold no second at or before it, but for a
+    /// request started over 10 minutes before the reset, which misses the
+    /// lines as it would at any other time.
     pub(super) fn reset_whole_run_rates(&mut self) {
         let lines = &mut self.whole_run;
         lines.requests = WholeRun::default();
@@ -327,11 +329,11 @@ impl GraphData {
     pub(crate) fn whole_run_lines(&mut self, last: usize) -> WholeRunLinesBody {
         // The seconds a dashboard only run would have pruned by now.
         if let Some(through) = last.checked_sub(GRAPH_KEEP_SECS as usize) {
-            let mut lines = std::mem::take(&mut *self.whole_run);
+            let mut lines = std::mem::take(&mut self.whole_run);
             self.fold_whole_run(&mut lines, through);
-            *self.whole_run = lines;
+            self.whole_run = lines;
         }
-        let mut lines = (*self.whole_run).clone();
+        let mut lines = self.whole_run.clone();
         self.fold_whole_run(&mut lines, last);
         // One width for all four, so their points line up.
         let width = [

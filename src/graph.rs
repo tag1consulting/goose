@@ -2143,7 +2143,7 @@ pub(crate) struct GraphData {
     provisional_from: Option<usize>,
     /// The dashboard's whole run view: each second folded in once, after
     /// it is 10 minutes old, at most 600 points a line.
-    whole_run: Box<whole_run::WholeRunLines>,
+    whole_run: whole_run::WholeRunLines,
 }
 
 impl GraphData {
