@@ -177,15 +177,10 @@ pub(crate) struct WholeRunLines {
 }
 
 impl WholeRunLines {
-    /// Whether `second` is folded in already.
-    fn holds(&self, second: usize) -> bool {
-        self.folded_through.is_some_and(|through| second <= through)
-    }
-
     /// Whether a sample of `second` is still to fold in: false when it is
     /// folded in already. Counts the samples to fold in unit tests.
     fn takes(&mut self, second: usize) -> bool {
-        let takes = !self.holds(second);
+        let takes = self.folded_through.is_none_or(|through| second > through);
         #[cfg(test)]
         {
             self.folds += usize::from(takes);
@@ -590,7 +585,9 @@ mod test {
 
     /// On a four hour run kept whole with 100 request names, the first
     /// answer folds the run once; an answer a second later folds only the
-    /// second that left the window since, one sample of each series.
+    /// second that left the window since, one sample of each series, into
+    /// the kept lines. The copy each answer folds the last 10 minutes into
+    /// is not counted.
     #[test]
     fn an_answer_folds_only_the_seconds_since_the_last() {
         let names: Vec<String> = (0..100).map(|n| format!("GET /{n}")).collect();
