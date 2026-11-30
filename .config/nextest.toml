@@ -9,11 +9,13 @@
 # A test still running after a minute is reported as slow, every minute.
 slow-timeout = { period = "60s" }
 
-# Tests that count the connections a user opens: a connection back in the
+# Tests that count the connections a user opens: a connection is back in the
 # pool only once its task has run, so on a busy machine a request can start
-# before it is back and open another. They take the slots of four tests, as
-# the wall clock tests below; listed first, as the first override that
-# matches a test sets its slots.
+# before it is back and open another. Their bounds allow for that, fewer
+# connections than half the requests where dropping bodies opens one per
+# request; the slots of four tests, as the wall clock tests below, keep it
+# rare, and the waits in keep_alive_retry rarer still. Listed first, as the
+# first override that matches a test sets its slots.
 [[profile.default.overrides]]
 filter = """
 (binary_id(goose) & test(/^gaggle::ported_tests::worker_reads_dropped_bodies$/))
