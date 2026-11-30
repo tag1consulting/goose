@@ -616,7 +616,9 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         drop(listener);
+        let started = Instant::now();
         let metrics = run(&format!("http://{address}"), &[]).await;
+        let elapsed = started.elapsed();
 
         let request = metrics.requests.get("GET events").unwrap();
         assert!(request.fail_count > 0);
@@ -624,11 +626,18 @@ mod tests {
         let transaction = &metrics.transactions[0][0];
         assert!(transaction.fail_count > 0);
         assert_eq!(transaction.success_count, 0);
-        // Each failure waits RETRY_DELAY before the next attempt.
+        // Each failure waits RETRY_DELAY before the next attempt, so there is at
+        // most one attempt per RETRY_DELAY of the whole run, plus the first. The
+        // run lasts longer than `--run-time`, which starts once the user is
+        // launched and is followed by the shutdown, so the bound uses the time the
+        // run took. Without the delay a user makes thousands of attempts.
+        let limit = (elapsed.as_secs_f64() / RETRY_DELAY.as_secs_f64()).floor() as usize + 1;
         assert!(
-            request.fail_count <= 3,
-            "{} attempts in 2 seconds",
-            request.fail_count
+            request.fail_count <= limit,
+            "{} attempts in {:?}, more than {}",
+            request.fail_count,
+            elapsed,
+            limit
         );
     }
 
