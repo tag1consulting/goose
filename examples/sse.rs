@@ -39,6 +39,12 @@ const EVENTS_PATH: &str = "/events";
 const EVENTS_PER_CONNECTION: usize = 10;
 /// How long a user waits for the next event before failing the request.
 const EVENT_TIMEOUT: Duration = Duration::from_secs(30);
+/// The timeout of the whole request, from sending it to the last byte read. reqwest
+/// applies the client's timeout, Goose's `--timeout`, until the body is finished,
+/// which would cut short a stream whose events take longer than that to arrive;
+/// this replaces it for the event stream, leaving `EVENT_TIMEOUT` to end a stalled
+/// stream. It also bounds the wait for the response headers.
+const STREAM_TIMEOUT: Duration = EVENT_TIMEOUT.saturating_mul(EVENTS_PER_CONNECTION as u32 + 1);
 /// The most bytes a user holds of an event not yet complete, so a server that never
 /// ends an event cannot grow the buffer without bound.
 const MAX_EVENT_BYTES: usize = 64 * 1024;
@@ -68,11 +74,12 @@ async fn read_events(user: &mut GooseUser) -> TransactionResult {
 
     // Ask for an event stream, uncompressed: Goose asks for gzip unless the request
     // sets its own Accept-Encoding, and a body taken with `into_inner()` is never
-    // decompressed.
+    // decompressed. The stream sets its own timeout in place of `--timeout`.
     let request_builder = user
         .get_request_builder(&GooseMethod::Get, EVENTS_PATH)?
         .header("Accept", "text/event-stream")
-        .header("Accept-Encoding", "identity");
+        .header("Accept-Encoding", "identity")
+        .timeout(STREAM_TIMEOUT);
     let goose_request = GooseRequest::builder()
         .set_request_builder(request_builder)
         .name("events")
@@ -144,6 +151,7 @@ async fn read_stream(mut response: reqwest::Response) -> Result<(), &'static str
         let chunk = match tokio::time::timeout(wait, response.chunk()).await {
             Ok(Ok(Some(chunk))) => chunk,
             Ok(Ok(None)) => return Err("stream ended early"),
+            Ok(Err(error)) if error.is_timeout() => return Err("stream timed out"),
             Ok(Err(_)) => return Err("stream read error"),
             Err(_) => return Err("timed out waiting for an event"),
         };
@@ -206,28 +214,27 @@ fn split_events(buffer: &[u8], from: usize) -> Split {
     let mut i = from;
     while i < buffer.len() {
         let first = match line_ending(buffer, i) {
-            Some(Some(length)) => length,
-            // Not a line ending: keep searching.
-            Some(None) => {
+            LineEnding::Bytes(length) => length,
+            LineEnding::None => {
                 i += 1;
                 continue;
             }
-            // A `\r` at the end, which may be the start of `\r\n`: wait for more.
-            None => break,
+            // It may be the start of `\r\n`: wait for more.
+            LineEnding::CrAtEnd => break,
         };
         let next = i + first;
         if next == buffer.len() {
             break;
         }
         let second = match line_ending(buffer, next) {
-            Some(Some(length)) => length,
-            Some(None) => {
+            LineEnding::Bytes(length) => length,
+            LineEnding::None => {
                 i = next;
                 continue;
             }
-            // A `\r` at the end ends the blank line whatever comes next; a `\n` after
-            // it is an empty line before the next event, which does no harm.
-            None => 1,
+            // It ends the blank line whatever comes next; a `\n` after it is an empty
+            // line before the next event, which does no harm.
+            LineEnding::CrAtEnd => 1,
         };
         // A blank line: the event ends after it.
         let end = next + second;
@@ -241,17 +248,27 @@ fn split_events(buffer: &[u8], from: usize) -> Split {
     split
 }
 
-/// The length of the line ending at `buffer[i]`: `Some(None)` if there is none, and
-/// `None` if it is a `\r` with nothing after it yet.
-fn line_ending(buffer: &[u8], i: usize) -> Option<Option<usize>> {
+/// What `line_ending` found at a position in the buffer.
+enum LineEnding {
+    /// No line ending starts here.
+    None,
+    /// A line ending of this many bytes: 1 for `\n` or `\r`, 2 for `\r\n`.
+    Bytes(usize),
+    /// A `\r` that is the last byte of the buffer so far, whose length depends on
+    /// whether a `\n` follows.
+    CrAtEnd,
+}
+
+/// The line ending, if any, at `buffer[i]`.
+fn line_ending(buffer: &[u8], i: usize) -> LineEnding {
     match buffer[i] {
-        b'\n' => Some(Some(1)),
+        b'\n' => LineEnding::Bytes(1),
         b'\r' => match buffer.get(i + 1) {
-            Some(b'\n') => Some(Some(2)),
-            Some(_) => Some(Some(1)),
-            None => None,
+            Some(b'\n') => LineEnding::Bytes(2),
+            Some(_) => LineEnding::Bytes(1),
+            None => LineEnding::CrAtEnd,
         },
-        _ => Some(None),
+        _ => LineEnding::None,
     }
 }
 
@@ -470,6 +487,15 @@ mod tests {
         Ok(())
     }
 
+    /// An event every 150 ms, so `EVENTS_PER_CONNECTION` take about 1.5 seconds.
+    async fn slow_events(mut stream: TcpStream) -> std::io::Result<()> {
+        for n in 0u64.. {
+            write_chunk(&mut stream, format!("data: {n}\n\n").as_bytes()).await?;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        Ok(())
+    }
+
     /// Bytes forever, with no blank line to end an event.
     async fn no_blank_line(mut stream: TcpStream) -> std::io::Result<()> {
         let bytes = [b'a'; 1024];
@@ -479,10 +505,11 @@ mod tests {
         }
     }
 
-    /// Runs the example's scenario with 1 user for 2 seconds against `host`, failing
-    /// if it takes 10 seconds or more.
-    async fn run(host: &str) -> GooseMetrics {
-        let configuration = GooseConfiguration::parse_args_default(&[
+    /// Runs the example's scenario with 1 user against `host`, for 2 seconds unless
+    /// `extra` sets another `--run-time`, failing if it takes 10 seconds or more.
+    /// `extra` adds options after the defaults, and a later option wins.
+    async fn run(host: &str, extra: &[&str]) -> GooseMetrics {
+        let mut args = vec![
             "--host",
             host,
             "--users",
@@ -491,8 +518,9 @@ mod tests {
             "2",
             "--no-telnet",
             "--quiet",
-        ])
-        .unwrap();
+        ];
+        args.extend_from_slice(extra);
+        let configuration = GooseConfiguration::parse_args_default(&args).unwrap();
         let attack = GooseAttack::initialize_with_config(configuration)
             .unwrap()
             .register_scenario(sse_scenario());
@@ -505,7 +533,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn reads_an_endless_stream() {
         let host = serve(events).await;
-        let metrics = run(&host).await;
+        let metrics = run(&host, &[]).await;
 
         let request = metrics.requests.get("GET events").unwrap();
         assert!(request.success_count > 0);
@@ -521,7 +549,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         drop(listener);
-        let metrics = run(&format!("http://{address}")).await;
+        let metrics = run(&format!("http://{address}"), &[]).await;
 
         let request = metrics.requests.get("GET events").unwrap();
         assert!(request.fail_count > 0);
@@ -534,10 +562,25 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn fails_a_stream_with_no_blank_line() {
         let host = serve(no_blank_line).await;
-        let metrics = run(&host).await;
+        let metrics = run(&host, &[]).await;
 
         let request = metrics.requests.get("GET events").unwrap();
         assert!(request.fail_count > 0);
         assert_eq!(request.success_count, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn outlives_the_client_timeout() {
+        // Each connection takes about 1.5 seconds, longer than the 1 second client
+        // timeout, and the run lasts long enough for at least two of them.
+        let host = serve(slow_events).await;
+        let metrics = run(&host, &["--timeout", "1", "--run-time", "4"]).await;
+
+        let request = metrics.requests.get("GET events").unwrap();
+        assert!(request.success_count > 0);
+        assert_eq!(request.fail_count, 0);
+        let stream = metrics.requests.get("SSE events (stream)").unwrap();
+        assert!(stream.success_count > 0);
+        assert_eq!(stream.fail_count, 0);
     }
 }
