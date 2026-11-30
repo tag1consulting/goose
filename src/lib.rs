@@ -903,8 +903,9 @@ pub struct GooseAttack {
     run_shape: Option<run_shape::RunShape>,
     /// The snapshot's run settings, but for the fields computed per
     /// snapshot; built when first asked for after a control command.
+    /// Boxed, so a run without the dashboard holds one pointer for it.
     #[cfg(feature = "dashboard")]
-    settings: Option<metrics::dashboard_snapshot::SnapshotSettings>,
+    settings: Option<Box<metrics::dashboard_snapshot::SnapshotSettings>>,
     /// When the current test plan step started.
     step_started: Option<time::Instant>,
     /// All metrics merged together.
@@ -2447,6 +2448,7 @@ impl GooseAttack {
         goose_attack_run_state: &mut GooseAttackRunState,
     ) -> Result<(), GooseError> {
         let mut series_requests = Vec::new();
+        let mut whole_run_requests = Vec::new();
         let mut pending_snapshot: Option<(
             tokio::sync::oneshot::Sender<metrics::DashboardSnapshot>,
             Option<metrics::dashboard_snapshot::HeatmapCursor>,
@@ -2474,6 +2476,9 @@ impl GooseAttack {
                         respond,
                     }) => {
                         series_requests.push((method, name, since, respond));
+                    }
+                    Ok(dashboard::DashboardRequest::WholeRun { request, respond }) => {
+                        whole_run_requests.push((request, respond));
                     }
                     Err(flume::TryRecvError::Empty) => break,
                     Err(flume::TryRecvError::Disconnected) => {
@@ -2590,6 +2595,53 @@ impl GooseAttack {
             }
         }
 
+        // And each whole run view, the same way.
+        for (request, respond) in whole_run_requests {
+            if respond.is_closed() {
+                continue;
+            }
+            let started = self
+                .metrics
+                .history
+                .first()
+                .map_or_else(jiff::Timestamp::now, |step| step.timestamp);
+            match goose_attack_run_state
+                .metrics_cmd_tx
+                .send(MetricsCommand::GetWholeRun {
+                    request,
+                    series_elapsed_secs: self.series_elapsed_secs(),
+                    started,
+                    respond,
+                }) {
+                Ok(()) => {}
+                // Processor gone (e.g. Idle after control Stop): answer from
+                // main-loop state, as for snapshots.
+                Err(flume::SendError(MetricsCommand::GetWholeRun {
+                    request,
+                    series_elapsed_secs,
+                    started,
+                    respond,
+                })) => {
+                    let co_active = self
+                        .metrics
+                        .coordinated_omission_metrics
+                        .as_ref()
+                        .is_some_and(|m| m.has_events());
+                    let body = self.graph_data.whole_run_body(
+                        request,
+                        series_elapsed_secs,
+                        co_active,
+                        started,
+                    );
+                    let _ = respond.send(body);
+                }
+                Err(_) => {
+                    // Other command variants cannot appear here.
+                    debug!("[dashboard]: metrics processor unavailable");
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -2694,10 +2746,10 @@ impl GooseAttack {
             _ => None,
         };
         let mut settings = match &self.settings {
-            Some(settings) => settings.clone(),
+            Some(settings) => settings.as_ref().clone(),
             None => {
                 let settings = self.configured_settings();
-                self.settings = Some(settings.clone());
+                self.settings = Some(Box::new(settings.clone()));
                 settings
             }
         };
@@ -2870,7 +2922,7 @@ impl GooseAttack {
             &self.configuration,
             dashboard_control_tx,
             listening_controllers,
-            saved_runs.clone(),
+            &saved_runs,
         )
         .await?
         {
@@ -4432,7 +4484,6 @@ impl GooseAttack {
                         self.metrics
                             .history
                             .push(TestPlanHistory::step(TestPlanStepAction::Increasing, 0));
-                        //self.graph_data.set_starting(jiff::Timestamp::now());
                         self.set_attack_phase(goose_attack_run_state, AttackPhase::Increase);
                     }
                 }
@@ -5374,10 +5425,13 @@ mod tests {
             (
                 GooseError::FeatureNotEnabled {
                     feature: "dashboard".to_string(),
-                    detail: "rebuild with `--features dashboard`".to_string(),
+                    detail: "keep Goose's default features, \
+                             or turn the feature on"
+                        .to_string(),
                 },
                 "required compile-time feature not enabled \
-                 (dashboard: rebuild with `--features dashboard`)",
+                 (dashboard: keep Goose's default features, \
+                 or turn the feature on)",
             ),
             (
                 GooseError::InvalidHost {
@@ -5445,18 +5499,33 @@ mod tests {
         }
     }
 
+    /// The dashboard's run settings are boxed and built only when a snapshot
+    /// asks for them, so a run without `--dashboard` holds one pointer for
+    /// them.
+    #[cfg(feature = "dashboard")]
+    #[test]
+    fn dashboard_settings_hold_one_pointer_until_asked_for() {
+        let goose_attack =
+            GooseAttack::initialize_with_config(GooseConfiguration::default()).unwrap();
+        assert!(goose_attack.settings.is_none());
+        assert_eq!(
+            std::mem::size_of_val(&goose_attack.settings),
+            std::mem::size_of::<usize>()
+        );
+    }
+
     /// `{:#?}` keeps the structure the derive printed, field for field.
     #[test]
     fn alternate_debug_keeps_the_structure() {
         let error = GooseError::FeatureNotEnabled {
             feature: "dashboard".to_string(),
-            detail: "rebuild with `--features dashboard`".to_string(),
+            detail: "keep Goose's default features, or turn the feature on".to_string(),
         };
         assert_eq!(
             format!("{error:#?}"),
             "FeatureNotEnabled {\n    \
              feature: \"dashboard\",\n    \
-             detail: \"rebuild with `--features dashboard`\",\n\
+             detail: \"keep Goose's default features, or turn the feature on\",\n\
              }"
         );
         let error = GooseError::Gaggle {

@@ -1845,6 +1845,136 @@ async fn test_dashboard_series_without_report_file() {
     let _metrics = load.join().await.expect("load test execute");
 }
 
+/// `GET /api/v1/metrics` with `request`, retrying a 503 while the hub builds
+/// its first snapshot.
+async fn scrape(request: impl Fn() -> reqwest::RequestBuilder) -> (u16, String, String) {
+    for _ in 0..20 {
+        let resp = request().send().await.expect("metrics GET");
+        let status = resp.status().as_u16();
+        if status == 503 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        }
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        return (
+            status,
+            content_type,
+            resp.text().await.expect("metrics body"),
+        );
+    }
+    panic!("/api/v1/metrics stayed 503");
+}
+
+/// The value of `goose_requests_total` for `GET /`.
+fn requests_total(body: &str) -> u64 {
+    body.lines()
+        .find_map(|line| line.strip_prefix("goose_requests_total{method=\"GET\",name=\"/\"} "))
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_else(|| panic!("no goose_requests_total for GET / in:\n{}", body))
+}
+
+/// Every line is a comment or a sample: a metric name, optional labels and
+/// a number.
+fn assert_exposition_format(body: &str) {
+    assert!(body.ends_with('\n'), "{}", body);
+    for line in body.lines() {
+        if let Some(comment) = line.strip_prefix("# ") {
+            assert!(
+                comment.starts_with("HELP goose_") || comment.starts_with("TYPE goose_"),
+                "{}",
+                line
+            );
+            continue;
+        }
+        let (series, value) = line.rsplit_once(' ').expect(line);
+        assert!(value.parse::<f64>().is_ok(), "{}", line);
+        let name = series.split('{').next().unwrap_or_default();
+        assert!(
+            name.starts_with("goose_")
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+            "{}",
+            line
+        );
+        if series.contains('{') {
+            assert!(series.ends_with('}'), "{}", line);
+        }
+    }
+}
+
+/// `GET /api/v1/metrics` serves the run's metrics in the Prometheus text
+/// format behind the dashboard's token, and its counters rise as the run goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial(dashboard)]
+async fn test_dashboard_prometheus_metrics() {
+    let server = MockServer::start();
+    let _mocks = setup_mock_endpoints(&server);
+    let port = reserve_port();
+    let base_v4 = format!("http://127.0.0.1:{}", port);
+
+    let mut configuration = build_dashboard_config(&server, "127.0.0.1", port, Some(AUTH_TOKEN));
+    // Goose resets its metrics once every user has started, which would set
+    // the counters back to 0 between the two scrapes.
+    configuration.no_reset_metrics = true;
+    let goose_attack = common::build_load_test(configuration, vec![get_transactions()], None, None);
+    let load = LoadTestGuard::new(tokio::spawn(async move { goose_attack.execute().await }));
+
+    let (base, _health) = wait_for_health(&[&base_v4], 80).await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/metrics", base);
+
+    let (status, _, body) = scrape(|| client.get(&url)).await;
+    assert_eq!(status, 401, "no token");
+    assert!(
+        !body.contains("goose_"),
+        "401 must not leak metrics: {}",
+        body
+    );
+    let (status, _, _) = scrape(|| client.get(format!("{url}?token=wrong"))).await;
+    assert_eq!(status, 401, "wrong token");
+
+    let bearer = || client.get(&url).header("Authorization", bearer_header());
+    // Wait for the first requests to reach the metrics.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let first = loop {
+        let (status, content_type, body) = scrape(bearer).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(content_type, "text/plain; version=0.0.4; charset=utf-8");
+        if body.contains("goose_requests_total{method=\"GET\",name=\"/\"}") {
+            break body;
+        }
+        assert!(Instant::now() < deadline, "no requests in:\n{}", body);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    };
+    assert_exposition_format(&first);
+    assert!(first.contains("\ngoose_users 1\n"), "{}", first);
+    assert!(first.contains("# TYPE goose_response_time_seconds summary\n"));
+    assert!(first.contains(
+        "goose_transactions_total{scenario=\"DashboardLoad\",name=\"index\",transaction=\"1.1\"} "
+    ));
+    assert!(
+        !first.contains(AUTH_TOKEN),
+        "the token is never in the body"
+    );
+
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let (status, _, second) = scrape(|| client.get(format!("{url}?token={AUTH_TOKEN}"))).await;
+    assert_eq!(status, 200, "query token");
+    assert_exposition_format(&second);
+    assert!(
+        requests_total(&second) > requests_total(&first),
+        "goose_requests_total must rise between scrapes:\n{}\n{}",
+        first,
+        second
+    );
+
+    load.join().await.expect("load test execute");
+}
+
 /// `GET /api/v1/series` with these query parameters, encoded.
 fn series_url(base: &str, params: &[(&str, &str)]) -> reqwest::Url {
     reqwest::Url::parse_with_params(&format!("{base}/api/v1/series"), params).expect("series url")
@@ -2057,6 +2187,125 @@ async fn test_dashboard_latency_by_second() {
     );
 
     let _metrics = load.join().await.expect("load test execute");
+}
+
+/// `GET /api/v1/whole-run`: refused without the token or with a wrong one;
+/// with it, the line charts over the whole run and the heatmap of all
+/// requests, or of one request, in the HTML report's shape. With
+/// `--no-percentiles-over-time` the heatmap is null and the lines remain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial(dashboard)]
+async fn test_dashboard_whole_run_view() {
+    for percentiles in [true, false] {
+        let server = MockServer::start();
+        let _mocks = setup_mock_endpoints(&server);
+        let port = reserve_port();
+        let base_v4 = format!("http://127.0.0.1:{port}");
+        let mut configuration =
+            build_dashboard_config(&server, "127.0.0.1", port, Some(AUTH_TOKEN));
+        configuration.run_time = Some("6".to_string());
+        configuration.no_percentiles_over_time = !percentiles;
+        let goose_attack =
+            common::build_load_test(configuration, vec![get_transactions()], None, None);
+        let load = LoadTestGuard::new(tokio::spawn(async move { goose_attack.execute().await }));
+        let (base, _health) = wait_for_health(&[&base_v4], 80).await;
+        let client = reqwest::Client::new();
+        let url = format!("{base}/api/v1/whole-run");
+
+        for refused in [
+            client.get(&url),
+            client.get(format!("{url}?token=wrong")),
+            client.get(&url).header("Authorization", "Bearer wrong"),
+        ] {
+            let resp = refused.send().await.expect("whole run GET");
+            assert_eq!(resp.status(), 401);
+            assert!(!resp.text().await.unwrap().contains("lines"));
+        }
+        let only_method = client
+            .get(format!("{url}?method=GET"))
+            .bearer_auth(AUTH_TOKEN)
+            .send()
+            .await
+            .expect("whole run GET");
+        assert_eq!(only_method.status(), 400);
+
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let resp = client
+            .get(&url)
+            .bearer_auth(AUTH_TOKEN)
+            .send()
+            .await
+            .expect("whole run GET");
+        assert_eq!(resp.status(), 200);
+        assert_eq!(
+            resp.headers()["content-type"].to_str().unwrap(),
+            "application/json"
+        );
+        let body: serde_json::Value = resp.json().await.expect("whole run json");
+        let lines = &body["lines"];
+        assert_eq!(lines["start_second"], 0);
+        assert_eq!(lines["width"], 1);
+        let rps = lines["rps"].as_array().expect("rps");
+        assert!(!rps.is_empty() && rps.len() <= 600);
+        for key in ["fps", "users", "avg_latency_ms"] {
+            assert_eq!(lines[key].as_array().unwrap().len(), rps.len(), "{}", key);
+        }
+        assert!(json_sum(&lines["rps"]) > 0.0);
+        assert!(lines["users"].as_array().unwrap().iter().any(|u| u == 1));
+        assert_eq!(lines["max_users"], 1);
+
+        if !percentiles {
+            assert!(body["heatmap"].is_null());
+        } else {
+            let heatmap = &body["heatmap"];
+            let series = heatmap["series"].as_array().expect("series");
+            assert_eq!(series.len(), 1);
+            assert_eq!(series[0]["name"], "All requests");
+            assert!(heatmap["buckets_us"].as_array().unwrap().len() >= 237);
+            let columns = series[0]["measured"]["columns"].as_array().unwrap();
+            assert!(!columns.is_empty());
+            // [index, p50, p95, p99, then index, count, level per cell].
+            assert_eq!((columns[0].as_array().unwrap().len() - 4) % 3, 0);
+
+            let snap = get_snapshot_json(&client, &base, Some(AUTH_TOKEN))
+                .await
+                .expect("snapshot");
+            assert!(snap["series"].get("lines").is_none());
+            let row = &snap["requests"][0];
+            let one = client
+                .get(
+                    reqwest::Url::parse_with_params(
+                        &url,
+                        &[
+                            ("method", row["method"].as_str().unwrap()),
+                            ("name", row["name"].as_str().unwrap()),
+                        ],
+                    )
+                    .unwrap(),
+                )
+                .bearer_auth(AUTH_TOKEN)
+                .send()
+                .await
+                .expect("whole run GET");
+            let one: serde_json::Value = one.json().await.unwrap();
+            let name = format!(
+                "{} {}",
+                row["method"].as_str().unwrap(),
+                row["name"].as_str().unwrap()
+            );
+            assert_eq!(one["heatmap"]["series"][0]["name"], name.as_str());
+            let unknown = client
+                .get(format!("{url}?method=GET&name=/nothing-here"))
+                .bearer_auth(AUTH_TOKEN)
+                .send()
+                .await
+                .expect("whole run GET");
+            let unknown: serde_json::Value = unknown.json().await.unwrap();
+            assert!(unknown["heatmap"].is_null());
+            assert!(unknown["lines"]["rps"].is_array());
+        }
+        let _metrics = load.join().await.expect("load test execute");
+    }
 }
 
 /// With `--no-transaction-metrics --no-scenario-metrics` the snapshot says

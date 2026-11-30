@@ -21,6 +21,11 @@ pub(crate) const MAX_ERROR_ROWS: usize = 50;
 #[cfg_attr(not(feature = "dashboard"), allow(dead_code))]
 pub(crate) const SERIES_WINDOW_SECS: u32 = 300;
 
+/// Seconds of graph data a dashboard only run keeps, twice the chart window
+/// as a buffer at its edge. A second older than this has left the window,
+/// and is folded into the whole run lines once, on every run.
+pub(crate) const GRAPH_KEEP_SECS: u32 = SERIES_WINDOW_SECS * 2;
+
 /// Wire format version of [`DashboardSnapshot`]. The dashboard client refuses a
 /// snapshot with any other version; bump it on a breaking change to the shape.
 pub(crate) const SNAPSHOT_VERSION: u32 = 1;
@@ -404,6 +409,16 @@ pub(crate) struct AggregateMetrics {
     /// at least one CO event (or synthetic request).
     pub co_active: bool,
     pub co_adjusted: Option<CoAdjusted>,
+    /// How many measured response times there are, and their total in
+    /// microseconds; coordinated omission mitigation's synthetic times are
+    /// not among them. Not part of the JSON: read by the dashboard's
+    /// Prometheus endpoint.
+    #[serde(skip)]
+    #[cfg_attr(not(feature = "dashboard"), allow(dead_code))]
+    pub measured_count: u64,
+    #[serde(skip)]
+    #[cfg_attr(not(feature = "dashboard"), allow(dead_code))]
+    pub measured_total_us: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -427,6 +442,16 @@ pub(crate) struct RequestRow {
     /// they are kept for the first 100 request names seen since metrics were
     /// last reset.
     pub has_series: bool,
+    /// How many measured response times there are, and their total in
+    /// microseconds; coordinated omission mitigation's synthetic times are
+    /// not among them. Not part of the JSON: read by the dashboard's
+    /// Prometheus endpoint.
+    #[serde(skip)]
+    #[cfg_attr(not(feature = "dashboard"), allow(dead_code))]
+    pub measured_count: u64,
+    #[serde(skip)]
+    #[cfg_attr(not(feature = "dashboard"), allow(dead_code))]
+    pub measured_total_us: u64,
 }
 
 /// Metrics for one registered scenario.
@@ -536,6 +561,29 @@ impl SeriesWindow {
             provisional_from: None,
         }
     }
+}
+
+/// The line charts over the whole run, the `lines` of `GET /api/v1/whole-run`:
+/// at most 600 points, each `width` seconds wide from `start_second`, the
+/// newest covering the seconds through `end_second`. Requests and failures
+/// per second are each point's mean rate, users the level at the end of the
+/// point, and the average response time is weighted by request count.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct WholeRunLines {
+    /// The second, from the test start, point 0 begins at.
+    pub start_second: u64,
+    /// Seconds in each point.
+    pub width: u64,
+    /// The newest second the points cover: the newest complete one.
+    pub end_second: u64,
+    pub rps: Vec<f64>,
+    pub fps: Vec<f64>,
+    pub users: Vec<u64>,
+    pub avg_latency_ms: Vec<f64>,
+    /// The most users of any second, which a point's level, its last
+    /// second's, can leave out.
+    pub max_users: u64,
 }
 
 /// Response times by second over the trailing window, as counts in Goose's response time buckets. Only the columns that changed since the client's last heatmap are sent: apply them to the columns kept from earlier ones. `since` 0 means every column of the window is here; otherwise a client holding `since` of this `generation` applies the columns, and any other client asks again with its own `heatmap_generation` and `heatmap_since`.
@@ -788,6 +836,8 @@ pub(crate) fn build_dashboard_snapshot(input: DashboardSnapshotInput<'_>) -> Das
                 response_time_us: None,
                 co_active: false,
                 co_adjusted: None,
+                measured_count: 0,
+                measured_total_us: 0,
             },
             requests: Vec::new(),
             errors: Vec::new(),
@@ -971,6 +1021,8 @@ pub(crate) fn build_dashboard_snapshot(input: DashboardSnapshotInput<'_>) -> Das
             response_time_us,
             co_active,
             co_adjusted: co_aggregate.as_ref().map(CoAdjusted::from_timing_data),
+            measured_count: aggregate.counter as u64,
+            measured_total_us: aggregate.total_time_us,
         },
         requests: request_rows,
         errors: error_rows,
@@ -1040,6 +1092,8 @@ fn request_row_from_aggregate(
             None
         },
         has_series,
+        measured_count: request.raw_data.counter as u64,
+        measured_total_us: request.raw_data.total_time_us,
     }
 }
 
@@ -1768,6 +1822,7 @@ mod tests {
         };
         declarations.visit::<DashboardSnapshot>();
         declarations.visit::<RequestSeries>();
+        declarations.visit::<WholeRunLines>();
         // The derive's visiting order is not stable from one build to the
         // next; sort by type name so the file is.
         declarations.decls.sort();

@@ -1,6 +1,9 @@
 //! Live web dashboard HTTP server.
 //!
-//! Compiled only with the `dashboard` crate feature. Runs an HTTP/1 accept
+//! Compiled only with the `dashboard` crate feature, one of Goose's default
+//! features; the server starts only with `--dashboard`. A load test that sets
+//! `default-features = false` on Goose, with `features = ["cookies"]` to keep
+//! cookies, builds without it, and without axum. Runs an HTTP/1 accept
 //! loop over an axum router that serves a minimal static shell, a one-shot
 //! metrics snapshot API, an SSE stream of coalesced snapshots, and (when
 //! `--dashboard-control` is set) authenticated Start/Stop/Users/Quit control
@@ -50,6 +53,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncReadExt;
 use tokio::sync::{oneshot, watch, Notify};
 use tower_http::set_header::SetResponseHeaderLayer;
+
+mod prometheus;
 
 /// Embedded SPA shell and assets (no inline scripts — CSP-friendly).
 const INDEX_HTML: &str = include_str!("dashboard/static/index.html");
@@ -109,6 +114,10 @@ const MAX_SERIES_QUERY_LEN: usize = 2048;
 /// several viewers polling one request cost one export a second.
 const SERIES_CACHE_TTL: Duration = Duration::from_secs(1);
 
+/// How long a `GET /api/v1/metrics` body is reused, so many scrapers cost
+/// one render a second.
+const METRICS_CACHE_TTL: Duration = Duration::from_secs(1);
+
 /// Result of a successful dashboard server spawn.
 #[derive(Debug)]
 pub(crate) struct DashboardSetup {
@@ -159,6 +168,13 @@ pub(crate) enum DashboardRequest {
         name: String,
         since: Option<HeatmapCursor>,
         respond: tokio::sync::oneshot::Sender<Option<RequestSeries>>,
+    },
+    /// The whole run view (`GET /api/v1/whole-run`), as JSON: the line
+    /// charts, and the heatmap of all requests or of `request`, its method
+    /// and name. `None` when it could not be written.
+    WholeRun {
+        request: Option<(String, String)>,
+        respond: tokio::sync::oneshot::Sender<Option<Vec<u8>>>,
     },
 }
 
@@ -890,6 +906,11 @@ struct DashboardState {
     /// Recent `GET /api/v1/series` 200 answers by method and name, with when
     /// each was built.
     series_cache: Arc<Mutex<SeriesCache>>,
+    /// Recent `GET /api/v1/whole-run` answers by the request asked for, with
+    /// when each was built.
+    whole_run_cache: Arc<Mutex<WholeRunCache>>,
+    /// The latest `GET /api/v1/metrics` body.
+    metrics_cache: Arc<MetricsCache>,
     /// The folder run folders go in, which the report routes read, and only
     /// them; the folder of the run in progress, which Delete refuses and the
     /// runs panel shows as running; and the listing cache. Shared with the
@@ -940,6 +961,43 @@ type SeriesKey = (String, String, Option<(u64, u64)>);
 
 /// Cached `GET /api/v1/series` bodies, by what they depend on.
 type SeriesCache = HashMap<SeriesKey, (Instant, Bytes)>;
+
+/// Query of `GET /api/v1/whole-run`: the token and, for one request's
+/// heatmap in place of all requests', its method and name.
+#[derive(Debug, Deserialize)]
+struct WholeRunQuery {
+    method: Option<String>,
+    name: Option<String>,
+    token: Option<String>,
+}
+
+/// Cached `GET /api/v1/whole-run` bodies, by the request asked for, `None`
+/// for all requests.
+type WholeRunCache = HashMap<Option<(String, String)>, (Instant, Bytes)>;
+
+/// Most whole run answers cached at once: all requests and a few request
+/// names, enough for several viewers. A name with no heatmap of its own
+/// still gets an answer (the lines), so without a cap a run of made up
+/// names could each leave a copy of the lines for a second.
+const MAX_WHOLE_RUN_CACHED: usize = 8;
+
+/// Cache a whole run body, dropping every entry older than
+/// [`SERIES_CACHE_TTL`], and the oldest when [`MAX_WHOLE_RUN_CACHED`] are
+/// held.
+fn cache_whole_run(cache: &mut WholeRunCache, key: Option<(String, String)>, body: Bytes) {
+    cache.retain(|_, (built, _)| built.elapsed() < SERIES_CACHE_TTL);
+    while cache.len() >= MAX_WHOLE_RUN_CACHED && !cache.contains_key(&key) {
+        let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, (built, _))| *built)
+            .map(|(key, _)| key.clone())
+        else {
+            break;
+        };
+        cache.remove(&oldest);
+    }
+    cache.insert(key, (Instant::now(), body));
+}
 
 /// Liveness plus lightweight operational counters (no load-test metrics).
 ///
@@ -992,8 +1050,8 @@ struct HealthControllers {
 /// Binds to `configuration.dashboard_host`:`configuration.dashboard_port` and
 /// returns the parent end of the request channel. Logs the listening URL.
 ///
-/// When `--dashboard` is set, bind failure is a hard error (opt-in server must
-/// not silently disappear). When the dashboard is disabled, returns `Ok(None)`.
+/// When `--dashboard` is set, bind failure is a hard error (a server asked for
+/// must not silently disappear). When the dashboard is disabled, returns `Ok(None)`.
 /// `control_tx`, given only with dashboard control, registers the control routes.
 ///
 /// A Gaggle worker never serves the dashboard: it refuses `--dashboard`, and
@@ -1002,7 +1060,7 @@ pub(crate) async fn setup_dashboard(
     configuration: &GooseConfiguration,
     control_tx: Option<flume::Sender<ControlRequest>>,
     listening: ListeningControllers,
-    saved_runs: runs::SavedRuns,
+    saved_runs: &runs::SavedRuns,
 ) -> Result<Option<DashboardSetup>, GooseError> {
     if !configuration.dashboard {
         return Ok(None);
@@ -1064,7 +1122,10 @@ pub(crate) async fn setup_dashboard(
         control_in_flight: Arc::new(AtomicUsize::new(0)),
         series_in_flight: Arc::new(AtomicUsize::new(0)),
         series_cache: Arc::new(Mutex::new(HashMap::new())),
-        saved_runs,
+        whole_run_cache: Arc::new(Mutex::new(HashMap::new())),
+        metrics_cache: Arc::new(MetricsCache::default()),
+        // Cloned only here, once the dashboard is on.
+        saved_runs: saved_runs.clone(),
         log_folder: log_folder.clone(),
         controllers: HealthControllers {
             telnet: listening.telnet.then(|| {
@@ -1286,7 +1347,9 @@ fn build_router(state: DashboardState, host: &str) -> Router {
         .route("/static/app.css", get(app_css_handler))
         .route("/api/v1/health", get(health_handler))
         .route("/api/v1/snapshot", get(snapshot_handler))
+        .route("/api/v1/metrics", get(metrics_handler))
         .route("/api/v1/series", get(series_handler))
+        .route("/api/v1/whole-run", get(whole_run_handler))
         .route("/api/v1/events", get(events_handler))
         .route("/api/v1/reports", get(reports_handler))
         .route("/api/v1/reports/{name}/{file}", get(report_file_handler));
@@ -1533,6 +1596,58 @@ async fn snapshot_handler(
     Ok(([(header::CONTENT_TYPE, "application/json")], bytes))
 }
 
+/// The latest `GET /api/v1/metrics` body, with when it was rendered.
+#[derive(Default)]
+struct MetricsCache {
+    /// Held while a body is rendered, so scrapes that find the body stale
+    /// together wait for one render and share it.
+    body: tokio::sync::Mutex<Option<(Instant, Bytes)>>,
+    /// Bodies rendered (tests).
+    renders: AtomicU64,
+}
+
+impl MetricsCache {
+    /// A body no older than [`METRICS_CACHE_TTL`], rendered from the hub's
+    /// latest snapshot when the cached one is older.
+    async fn body(&self, hub: &SnapshotHub) -> Result<Bytes, StatusCode> {
+        let mut cached = self.body.lock().await;
+        if let Some((built, body)) = cached.as_ref() {
+            if built.elapsed() < METRICS_CACHE_TTL {
+                // Keep the hub building while scrapes keep coming.
+                hub.mark_poll();
+                return Ok(body.clone());
+            }
+        }
+        // Waits for a snapshot no older than the hub's cadence.
+        hub.snapshot_bytes().await?;
+        let body = {
+            let view = hub.inner.view.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(snapshot) = view.snapshot.as_ref() else {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            };
+            Bytes::from(prometheus::render(snapshot))
+        };
+        self.renders.fetch_add(1, Ordering::Relaxed);
+        *cached = Some((Instant::now(), body.clone()));
+        Ok(body)
+    }
+}
+
+/// `GET /api/v1/metrics`: the latest snapshot in the Prometheus text format.
+/// Authorized as `GET /api/v1/snapshot` is. The body is rendered from the
+/// snapshot the hub keeps and reused for [`METRICS_CACHE_TTL`].
+async fn metrics_handler(
+    State(state): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Query(query): Query<TokenQuery>,
+) -> Result<impl IntoResponse, StatusCode> {
+    if !authorize(&state.auth_token, &headers, query.token.as_deref()) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let body = state.metrics_cache.body(&state.hub).await?;
+    Ok(([(header::CONTENT_TYPE, prometheus::CONTENT_TYPE)], body))
+}
+
 /// A `GET /api/v1/series` error: the status and `{"error":"<code>"}`.
 fn series_error(status: StatusCode, error: &'static str) -> Response<Body> {
     (status, Json(serde_json::json!({ "error": error }))).into_response()
@@ -1637,6 +1752,78 @@ async fn series_handler(
             }
         },
         Ok(Ok(None)) => series_error(StatusCode::NOT_FOUND, "not_found"),
+        Ok(Err(_)) => series_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        Err(_) => series_error(StatusCode::SERVICE_UNAVAILABLE, "timeout"),
+    }
+}
+
+/// `GET /api/v1/whole-run`: the whole run view of the dashboard's charts,
+/// which the page asks for only while "Whole run" is selected: the line
+/// charts over the whole run, and the response time heatmap over the whole
+/// run, of all requests, or with `method` and `name` of that request, in
+/// the shape the HTML report's heatmap reads, its one series the one asked
+/// for (null when percentiles over time are off or the request has no
+/// columns). Behind the same token check and in flight limit as `GET
+/// /api/v1/series`, and like it served from a cache for a second, so
+/// several viewers cost one build a second. Its size is bounded by the
+/// column budgets: at most 600 points a line and 600 heatmap columns. 400
+/// `bad_request` with only one of `method` and `name`, or when they are too
+/// long together; 503 `busy`, `timeout` or `unavailable` when the main loop
+/// cannot answer.
+async fn whole_run_handler(
+    State(state): State<Arc<DashboardState>>,
+    headers: HeaderMap,
+    Query(query): Query<WholeRunQuery>,
+) -> Response<Body> {
+    if !authorize(&state.auth_token, &headers, query.token.as_deref()) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let request = match (query.method, query.name) {
+        (None, None) => None,
+        (Some(method), Some(name)) if method.len() + name.len() <= MAX_SERIES_QUERY_LEN => {
+            Some((method, name))
+        }
+        _ => return series_error(StatusCode::BAD_REQUEST, "bad_request"),
+    };
+    let cached = {
+        let cache = state
+            .whole_run_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache
+            .get(&request)
+            .filter(|(built, _)| built.elapsed() < SERIES_CACHE_TTL)
+            .map(|(_, body)| body.clone())
+    };
+    if let Some(body) = cached {
+        return ([(header::CONTENT_TYPE, "application/json")], body).into_response();
+    }
+
+    let Some(_slot) = try_acquire_series_slot(&state) else {
+        return series_error(StatusCode::SERVICE_UNAVAILABLE, "busy");
+    };
+    let (respond, respond_rx) = oneshot::channel();
+    let ask = DashboardRequest::WholeRun {
+        request: request.clone(),
+        respond,
+    };
+    if state.request_tx.send(ask).is_err() {
+        return series_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    }
+    match tokio::time::timeout(CONTROL_TIMEOUT, respond_rx).await {
+        Ok(Ok(Some(body))) => {
+            let body = Bytes::from(body);
+            cache_whole_run(
+                &mut state
+                    .whole_run_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()),
+                request,
+                body.clone(),
+            );
+            ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+        }
+        Ok(Ok(None)) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         Ok(Err(_)) => series_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
         Err(_) => series_error(StatusCode::SERVICE_UNAVAILABLE, "timeout"),
     }
@@ -2719,12 +2906,32 @@ async fn control_report_now_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::config::GooseConfiguration;
     use crate::metrics::dashboard_snapshot::{
         AggregateMetrics, Percentiles, SeriesWindow, SnapshotFlags,
     };
     use crate::serve::{HEADER_READ_TIMEOUT, SERVER_DRAIN_TIMEOUT};
     use std::time::Instant;
+
+    /// Made up request names, each answered with the lines, keep at most
+    /// [`MAX_WHOLE_RUN_CACHED`] answers cached, the newest.
+    #[test]
+    fn the_whole_run_cache_holds_a_few_answers() {
+        let mut cache = WholeRunCache::new();
+        cache_whole_run(&mut cache, None, Bytes::from_static(b"all"));
+        for n in 0..100 {
+            let key = Some(("GET".to_string(), format!("/made-up/{n}")));
+            cache_whole_run(&mut cache, key, Bytes::from(vec![0u8; 1024]));
+            assert!(cache.len() <= MAX_WHOLE_RUN_CACHED);
+        }
+        assert_eq!(cache.len(), MAX_WHOLE_RUN_CACHED);
+        assert!(cache.contains_key(&Some(("GET".to_string(), "/made-up/99".to_string()))));
+        // The same key again replaces its entry and evicts nothing.
+        let key = Some(("GET".to_string(), "/made-up/99".to_string()));
+        cache_whole_run(&mut cache, key, Bytes::from_static(b"again"));
+        assert_eq!(cache.len(), MAX_WHOLE_RUN_CACHED);
+    }
 
     fn dummy_snapshot(seq: u64) -> DashboardSnapshot {
         DashboardSnapshot {
@@ -2756,6 +2963,8 @@ mod tests {
                 response_time_us: None,
                 co_active: false,
                 co_adjusted: None,
+                measured_count: 0,
+                measured_total_us: 0,
             },
             requests: vec![],
             errors: vec![],
@@ -2794,6 +3003,9 @@ mod tests {
                     }
                     DashboardRequest::GetRequestSeries { respond, .. } => {
                         let _ = respond.send(None);
+                    }
+                    DashboardRequest::WholeRun { respond, .. } => {
+                        let _ = respond.send(Some(b"{}".to_vec()));
                     }
                 }
             }
@@ -2892,6 +3104,9 @@ mod tests {
                     DashboardRequest::GetRequestSeries { respond, .. } => {
                         let _ = respond.send(None);
                     }
+                    DashboardRequest::WholeRun { respond, .. } => {
+                        let _ = respond.send(Some(b"{}".to_vec()));
+                    }
                 }
             }
         })
@@ -2967,7 +3182,7 @@ mod tests {
             &config,
             bind.control,
             ListeningControllers::configured(&config),
-            runs::SavedRuns::new(&config),
+            &runs::SavedRuns::new(&config),
         )
         .await
         .expect("bind")
@@ -3453,7 +3668,7 @@ mod tests {
             &config,
             None,
             ListeningControllers::configured(&config),
-            runs::SavedRuns::new(&config),
+            &runs::SavedRuns::new(&config),
         )
         .await
         .expect("localhost bind should succeed")
@@ -3476,7 +3691,7 @@ mod tests {
             &config,
             None,
             ListeningControllers::configured(&config),
-            runs::SavedRuns::new(&config),
+            &runs::SavedRuns::new(&config),
         )
         .await
         {
@@ -3490,6 +3705,45 @@ mod tests {
                 eprintln!("skipping ::1 bind assertion: {msg}");
             }
         }
+    }
+
+    /// Without `--dashboard`, setup returns before it binds or spawns
+    /// anything: here the port it is given is taken, which would be a hard
+    /// error if it tried to bind it, and the runtime has as many live tasks
+    /// after it as before. `tests/it/dashboard_off.rs` checks the port
+    /// through a whole run on the default port.
+    #[tokio::test]
+    async fn setup_dashboard_without_the_option_binds_nothing() {
+        let occupied = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("occupy port");
+        let port = occupied.local_addr().unwrap().port();
+
+        let config = GooseConfiguration {
+            dashboard: false,
+            dashboard_host: Some("127.0.0.1".to_string()),
+            dashboard_port: Some(port),
+            ..Default::default()
+        };
+        let metrics = tokio::runtime::Handle::current().metrics();
+        let tasks_before = metrics.num_alive_tasks();
+        let setup = setup_dashboard(
+            &config,
+            None,
+            ListeningControllers::configured(&config),
+            &runs::SavedRuns::new(&config),
+        )
+        .await
+        .expect("no dashboard to set up is not an error");
+        assert!(setup.is_none(), "no dashboard without --dashboard");
+        // A task spawned and still running, such as a server, shows here.
+        tokio::task::yield_now().await;
+        assert_eq!(
+            metrics.num_alive_tasks(),
+            tasks_before,
+            "no task spawned without --dashboard"
+        );
+        drop(occupied);
     }
 
     #[tokio::test]
@@ -3511,7 +3765,7 @@ mod tests {
             &config,
             None,
             ListeningControllers::configured(&config),
-            runs::SavedRuns::new(&config),
+            &runs::SavedRuns::new(&config),
         )
         .await
         .expect_err("second bind on same port must fail hard");
@@ -3776,6 +4030,31 @@ mod tests {
         (hub, request_rx)
     }
 
+    /// Scrapes that find the cached body stale at the same time share one
+    /// render.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_scrapes_share_one_render() {
+        let (hub, request_rx) = bare_hub();
+        let parent = spawn_mock_parent(request_rx, Arc::new(AtomicU64::new(0)));
+        let cache = Arc::new(MetricsCache::default());
+        let scrapes: Vec<_> = (0..16)
+            .map(|_| {
+                let (cache, hub) = (Arc::clone(&cache), hub.clone());
+                tokio::spawn(async move { cache.body(&hub).await })
+            })
+            .collect();
+        let mut bodies = Vec::new();
+        for scrape in scrapes {
+            bodies.push(scrape.await.expect("join").expect("body"));
+        }
+        assert_eq!(cache.renders.load(Ordering::Relaxed), 1);
+        assert!(bodies.iter().all(|body| body == &bodies[0]));
+        assert!(std::str::from_utf8(&bodies[0])
+            .expect("utf-8")
+            .contains("\ngoose_users 1\n"));
+        parent.abort();
+    }
+
     #[tokio::test]
     async fn build_records_processor_time_and_round_trip() {
         let (hub, request_rx) = bare_hub();
@@ -3928,7 +4207,7 @@ mod tests {
             };
             let mut listening = ListeningControllers::configured(&config);
             listening.telnet &= telnet_bound;
-            let setup = setup_dashboard(&config, None, listening, runs::SavedRuns::new(&config))
+            let setup = setup_dashboard(&config, None, listening, &runs::SavedRuns::new(&config))
                 .await
                 .expect("bind")
                 .expect("enabled");
@@ -3978,7 +4257,7 @@ mod tests {
             &config,
             None,
             ListeningControllers::configured(&config),
-            runs::SavedRuns::new(&config),
+            &runs::SavedRuns::new(&config),
         )
         .await
         .expect("bind")
@@ -4007,7 +4286,7 @@ mod tests {
             &config,
             None,
             ListeningControllers::configured(&config),
-            runs::SavedRuns::new(&config),
+            &runs::SavedRuns::new(&config),
         )
         .await
         .expect("bind")
@@ -4089,6 +4368,9 @@ mod tests {
                     }
                     DashboardRequest::GetRequestSeries { respond, .. } => {
                         let _ = respond.send(None);
+                    }
+                    DashboardRequest::WholeRun { respond, .. } => {
+                        let _ = respond.send(Some(b"{}".to_vec()));
                     }
                 }
             }
@@ -5646,7 +5928,7 @@ mod tests {
                 &config,
                 None,
                 ListeningControllers::configured(&config),
-                runs::SavedRuns::new(&config),
+                &runs::SavedRuns::new(&config),
             )
             .await
             .expect("bind")
