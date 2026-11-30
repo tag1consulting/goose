@@ -2652,11 +2652,12 @@ impl GooseUser {
                     built.version()
                 ))));
             }
+            let method = built.method().clone();
             RawRequest {
-                method: built.method().clone(),
+                body: RawBody::from_reqwest(built.body_mut().take(), &method),
+                method,
                 url: built.url().clone(),
                 headers: std::mem::take(built.headers_mut()),
-                body: RawBody::from_reqwest(built.body_mut().take()),
                 timeout: built.timeout().copied(),
             }
         } else {
@@ -2675,11 +2676,24 @@ impl GooseUser {
                     )))
                 }
             };
+            let url = self.request_url(request.path)?;
+            // A user name or password in the URL moves into an `Authorization`
+            // header, and out of the URL and so out of the logs, as reqwest moves it.
+            let (url, headers) = if url.username().is_empty() && url.password().is_none() {
+                (url, header::HeaderMap::new())
+            } else {
+                let mut built = self
+                    .client
+                    .request(method.clone(), url)
+                    .build()
+                    .map_err(|e| Box::new(e.into()))?;
+                (built.url().clone(), std::mem::take(built.headers_mut()))
+            };
             RawRequest {
+                body: RawBody::from_reqwest(request.raw_body.take(), &method),
                 method,
-                url: self.request_url(request.path)?,
-                headers: header::HeaderMap::new(),
-                body: RawBody::from_reqwest(request.raw_body.take()),
+                url,
+                headers,
                 timeout: None,
             }
         };
@@ -2703,8 +2717,8 @@ impl GooseUser {
         } else {
             Vec::new()
         };
-        let body = match (&raw.body, self.config.request_body) {
-            (RawBody::Bytes(bytes), true) => str::from_utf8(bytes).unwrap_or(""),
+        let body = match (raw.body.as_bytes(), self.config.request_body) {
+            (Some(bytes), true) => str::from_utf8(bytes).unwrap_or(""),
             _ => "",
         };
         let raw_request = GooseRawRequest::new(method, raw.url.as_str(), headers, body);
@@ -2759,15 +2773,13 @@ impl GooseUser {
         let request_metric = self
             .record_request_metric(request_metric, request.error_on_fail || response.is_none())
             .await?;
-        match response {
-            Some(response) => Ok(GooseResponse {
-                request: request_metric,
-                response: Ok(response),
-            }),
-            None => Err(Box::new(TransactionError::RequestFailed {
-                raw_request: Box::new(request_metric),
-            })),
-        }
+        let Some(response) = response else {
+            unreachable!("a failed request with error_on_fail set returns RequestFailed above")
+        };
+        Ok(GooseResponse {
+            request: request_metric,
+            response: Ok(response),
+        })
     }
 
     /// With `--throttle-requests`, waits until the throttle lets this user's next

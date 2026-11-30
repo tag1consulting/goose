@@ -609,6 +609,42 @@ async fn raw_refuses_what_it_cannot_honour() {
     }
 }
 
+/// A raw GET of the base URL, recording the URL its metric logs.
+async fn raw_get_recording_url(user: &mut GooseUser) -> TransactionResult {
+    let goose = user.raw_get("/").await?;
+    FAILED.lock().unwrap().push(goose.request.raw.url.clone());
+    let _ = goose.discard_body().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[serial(raw_hyper)]
+/// A user name and password in the host go to the server in an `Authorization`
+/// header, as reqwest sends them, and stay out of the URL the metrics and logs
+/// record.
+async fn raw_requests_send_url_credentials_as_basic_auth() {
+    let (host, _, heads) = start_server(false).await;
+    let host = host.replacen("http://", "http://user:p%40ss@", 1);
+    FAILED.lock().unwrap().clear();
+    let _ = run(&host, transaction!(raw_get_recording_url)).await;
+
+    let urls = FAILED.lock().unwrap().clone();
+    assert_eq!(urls.len(), ITERATIONS);
+    for url in urls.iter() {
+        assert!(!url.contains("user") && !url.contains("p%40ss"), "{}", url);
+    }
+    let heads = heads.lock().unwrap().clone();
+    assert_eq!(heads.len(), ITERATIONS);
+    for head in heads.iter() {
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("\r\nauthorization: basic dxnlcjpwqhnz\r\n"),
+            "{}",
+            head
+        );
+    }
+}
+
 /// Reads a raw HTTPS response's body.
 async fn raw_get_https(user: &mut GooseUser) -> TransactionResult {
     match user.raw_get("/").await {
@@ -638,7 +674,9 @@ async fn raw_https_checks_certificates_as_reqwest_does() {
     let (url, protocols) = alpn_server(Offer::Http1, None);
     FAILED.lock().unwrap().clear();
     let _ = run(&url, transaction!(raw_get_https)).await;
-    for error in FAILED.lock().unwrap().clone().iter() {
+    let failed = FAILED.lock().unwrap().clone();
+    assert_eq!(failed.len(), ITERATIONS, "{:?}", failed);
+    for error in failed.iter() {
         assert!(
             error.starts_with("error in the TLS handshake: "),
             "{}",
@@ -1050,19 +1088,30 @@ async fn the_throttle_limits_raw_requests() {
     ];
     let configuration = GooseConfiguration::parse_args_default(&args).unwrap();
     let scenario = scenario!("Raw").register_transaction(transaction!(raw_and_reqwest_get));
+    let started = std::time::Instant::now();
     let metrics = common::build_load_test(configuration, vec![scenario], None, None)
         .execute()
         .await
         .unwrap();
+    // Every request was sent within this time, start up and shut down included.
+    let elapsed = started.elapsed();
 
     let count = |name: &str| {
         let request = metrics.requests.get(name).expect("recorded");
         request.success_count + request.fail_count
     };
     let (raw, reqwest) = (count("GET raw"), count("GET reqwest"));
-    // 10 a second over a 2 second run is 20, and a run never ends exactly on
-    // time: the bound leaves room for that, far below an unthrottled run.
-    assert!(raw + reqwest <= 30, "raw {}, reqwest {}", raw, reqwest);
+    // At 10 a second, no more than 10 for each second the run took, and one more
+    // for the first, which goes at once; far below an unthrottled run.
+    let most = (elapsed.as_secs_f64() * 10.0).ceil() as usize + 1;
+    assert!(
+        raw + reqwest <= most,
+        "raw {}, reqwest {}, at most {} in {:?}",
+        raw,
+        reqwest,
+        most,
+        elapsed
+    );
     assert!(raw >= 5, "raw {}, reqwest {}", raw, reqwest);
     // Each user alternates, so the two kinds differ by at most one per user.
     assert!(

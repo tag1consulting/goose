@@ -83,20 +83,31 @@ pub(crate) enum RawBody {
     Empty,
     /// A body in memory, which can be sent again.
     Bytes(Bytes),
-    /// A streamed body, sent once: a request with one is never sent again.
-    Stream(Option<reqwest::Body>),
+    /// A body sent once, as the test gave it: streamed, or of a request that is
+    /// never sent again. A request with a streamed one is never sent again.
+    Once(Option<reqwest::Body>),
 }
 
 impl RawBody {
-    /// The body a test gave reqwest.
-    pub(crate) fn from_reqwest(body: Option<reqwest::Body>) -> Self {
+    /// The body a test gave reqwest, for a `method` request. Only an idempotent
+    /// request can be sent again, so only its body is copied to be sent again.
+    pub(crate) fn from_reqwest(body: Option<reqwest::Body>, method: &Method) -> Self {
         match body {
             None => RawBody::Empty,
             Some(body) => match body.as_bytes() {
                 Some([]) => RawBody::Empty,
-                Some(bytes) => RawBody::Bytes(Bytes::copy_from_slice(bytes)),
-                None => RawBody::Stream(Some(body)),
+                Some(bytes) if idempotent(method) => RawBody::Bytes(Bytes::copy_from_slice(bytes)),
+                _ => RawBody::Once(Some(body)),
             },
+        }
+    }
+
+    /// The body as it will be sent, if it is in memory and not sent yet.
+    pub(crate) fn as_bytes(&self) -> Option<&[u8]> {
+        match self {
+            RawBody::Empty => None,
+            RawBody::Bytes(bytes) => Some(bytes),
+            RawBody::Once(body) => body.as_ref().and_then(reqwest::Body::as_bytes),
         }
     }
 
@@ -106,7 +117,7 @@ impl RawBody {
         match self {
             RawBody::Empty => Some(reqwest::Body::from(Bytes::new())),
             RawBody::Bytes(bytes) => Some(reqwest::Body::from(bytes.clone())),
-            RawBody::Stream(body) => body.take(),
+            RawBody::Once(body) => body.take(),
         }
     }
 }
@@ -286,10 +297,7 @@ impl RawConnection {
         let uri: Uri = url[url::Position::BeforePath..url::Position::AfterQuery]
             .parse()
             .map_err(|_| RawError::Url(url.to_string()))?;
-        let idempotent = matches!(
-            request.method,
-            Method::GET | Method::HEAD | Method::PUT | Method::DELETE | Method::OPTIONS
-        );
+        let idempotent = idempotent(&request.method);
 
         // The user's cookies for this URL, as reqwest adds them: unless the test
         // set its own Cookie header.
@@ -342,7 +350,12 @@ impl RawConnection {
             let mut outgoing = Request::new(body);
             *outgoing.method_mut() = request.method.clone();
             *outgoing.uri_mut() = uri.clone();
-            let mut headers = request.headers.clone();
+            // Copied only when this attempt may be followed by another, below.
+            let mut headers = if reused && idempotent && !*resent {
+                request.headers.clone()
+            } else {
+                std::mem::take(&mut request.headers)
+            };
             if !headers.contains_key(HOST) {
                 headers.insert(HOST, connection.host_header.clone());
             }
@@ -372,7 +385,7 @@ impl RawConnection {
                     // A server can close an idle keep-alive connection just as the
                     // next request goes out on it: send once more, as reqwest does.
                     if reused && idempotent && !*resent && closed_before_response(&e) {
-                        if let RawBody::Stream(_) = request.body {
+                        if let RawBody::Once(_) = request.body {
                             return Err(RawError::NotResent(e));
                         }
                         // Counted from here, whatever the second attempt comes to.
@@ -444,6 +457,14 @@ where
         let _ = connection.await;
     });
     Ok(sender)
+}
+
+/// Whether a `method` request may be sent again, as reqwest sends one again.
+fn idempotent(method: &Method) -> bool {
+    matches!(
+        *method,
+        Method::GET | Method::HEAD | Method::PUT | Method::DELETE | Method::OPTIONS
+    )
 }
 
 /// Whether the connection closed after the request went out and before the

@@ -19,7 +19,7 @@ Keep any request that needs one of these on reqwest:
 
 - **Redirects.** A 3xx comes back as it came, and counts as a failure unless the request expects that status; `--sticky-follow` does not apply.
 - **Proxies.** A raw request connects directly, ignoring `HTTP_PROXY`, `HTTPS_PROXY` and any proxy on the client.
-- **Decompression.** A raw request sends no `Accept-Encoding`, so the server answers uncompressed. If the request sets that header itself, the test reads the compressed bytes.
+- **Decompression.** A raw request never decompresses a response. It sends no `Accept-Encoding`, so most servers answer uncompressed, but a server may compress anyway, and a request may set that header itself: either way, the test reads the compressed bytes.
 - **HTTP/2.** A raw request is always HTTP/1.1. One whose `RequestBuilder` sets another version is refused with `TransactionError::Custom`.
 - **Other client builder settings.** Default headers, a referer, a local address, DNS overrides and client certificates do not reach raw requests. A raw request takes only the user agent, timeout and `--accept-invalid-certs` from the user's client.
 
@@ -117,7 +117,7 @@ CPU time of the Goose process per request, median of 9 runs, 16 users each on on
 | GET | 33.05 | 25.28 | 23.5% |
 | GET with two headers | 33.78 | 26.84 | 20.5% |
 | GET with a cookie | 33.57 | 26.49 | 21.1% |
-| POST, 32 byte body | 33.31 | 26.56 | 20.3% |
+| POST, 33 byte body | 33.31 | 26.56 | 20.3% |
 | GET over HTTPS | 33.75 | 26.31 | 22.0% |
 | POST over HTTPS | 34.35 | 27.63 | 19.6% |
 

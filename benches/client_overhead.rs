@@ -4,7 +4,8 @@
 //!
 //! ```text
 //! # Every mode completes requests, and rejects a body of the same length but
-//! # other bytes, a shorter body, and requests that fail (add --tls for HTTPS):
+//! # other bytes, a shorter body, an error status, and requests that fail (add
+//! # --tls for HTTPS):
 //! cargo bench --bench client_overhead --features raw-hyper -- self-check
 //! # Every client mode, 5 runs each, interleaved, with a median and spread:
 //! cargo bench --bench client_overhead --features raw-hyper -- suite
@@ -35,7 +36,7 @@
 //! - `goose-raw`: the same, each request sent with `user.raw_get("/")` over the
 //!   raw hyper client; build with `--features raw-hyper`.
 //! - `goose-post`, `goose-raw-post`: `user.post("/", body)` and
-//!   `user.raw_post("/", body)` of a 32 byte body.
+//!   `user.raw_post("/", body)` of a 33 byte body.
 //! - `+headers` after a Goose mode: each GET built on a reqwest `RequestBuilder`
 //!   with two headers of the test's own (`GooseRequestBuilder::raw` for
 //!   `goose-raw`).
@@ -124,6 +125,8 @@ mod bench {
         addr: String,
         pin: bool,
         body: Option<String>,
+        /// The status the server answers with, 200 unless `--status` is given.
+        status: u16,
         tls: bool,
         /// Whether `--modes` was given; `self-check` checks every mode otherwise.
         modes_given: bool,
@@ -157,6 +160,7 @@ mod bench {
                 addr: String::new(),
                 pin: false,
                 body: None,
+                status: 200,
                 tls: false,
                 modes_given: false,
             };
@@ -183,6 +187,7 @@ mod bench {
                     "--addr" => options.addr = value(),
                     "--pin" => options.pin = true,
                     "--body" => options.body = Some(value()),
+                    "--status" => options.status = value().parse().expect("--status"),
                     "--tls" => options.tls = true,
                     // cargo bench passes --bench to every bench target.
                     "--bench" => {}
@@ -299,7 +304,8 @@ mod bench {
         tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config))
     }
 
-    /// Serves `BODY`, or the `--body` given, over HTTP/1.1 with keep-alive, plain
+    /// Serves `BODY`, or the `--body` given, with status 200, or the `--status`
+    /// given, over HTTP/1.1 with keep-alive, plain
     /// or with `--tls` over TLS, and prints the address it listens on. It reads
     /// each request's body before it answers, and sets a cookie on `/login`.
     fn server(options: Options) {
@@ -307,6 +313,7 @@ mod bench {
             Some(body) => Box::leak(body.into_bytes().into_boxed_slice()),
             None => BODY,
         };
+        let status = hyper::StatusCode::from_u16(options.status).expect("--status");
         runtime(options.server_threads).block_on(async {
             let addr = if options.addr.is_empty() {
                 "127.0.0.1:0"
@@ -333,6 +340,7 @@ mod bench {
                             let login = request.uri().path() == "/login";
                             let _ = request.into_body().collect().await;
                             let mut response = Response::new(Full::new(Bytes::from_static(body)));
+                            *response.status_mut() = status;
                             if login {
                                 response.headers_mut().insert(
                                     hyper::header::SET_COOKIE,
@@ -425,6 +433,11 @@ mod bench {
                             .send()
                             .await
                             .expect("reqwest request");
+                        assert!(
+                            response.status().is_success(),
+                            "reqwest status {}",
+                            response.status()
+                        );
                         let body = response.bytes().await.expect("reqwest body");
                         assert_eq!(&body[..], BODY);
                         COMPLETED.fetch_add(1, Ordering::Relaxed);
@@ -446,6 +459,11 @@ mod bench {
                                 .unwrap();
                             let exchange = async {
                                 let response = client.request(request).await.expect("hyper");
+                                assert!(
+                                    response.status().is_success(),
+                                    "hyper status {}",
+                                    response.status()
+                                );
                                 response.into_body().collect().await.unwrap().to_bytes()
                             };
                             let body = if timeout {
@@ -483,6 +501,11 @@ mod bench {
                             let exchange = async {
                                 sender.ready().await.unwrap();
                                 let response = sender.send_request(request).await.unwrap();
+                                assert!(
+                                    response.status().is_success(),
+                                    "hyper-conn status {}",
+                                    response.status()
+                                );
                                 response.into_body().collect().await.unwrap().to_bytes()
                             };
                             let body = if timeout {
@@ -730,6 +753,10 @@ mod bench {
     /// table of the median and spread of CPU time per request.
     fn suite(mut options: Options) {
         let exe = std::env::current_exe().unwrap();
+        // --tls measures the Goose modes only: with no --modes, leave out the rest.
+        if options.tls && !options.modes_given {
+            options.modes.retain(|mode| mode.starts_with("goose"));
+        }
         let cores = |first: usize, count: usize| format!("{}-{}", first, first + count - 1);
         let pin = options.pin;
         let command = |cores: String| {
@@ -861,6 +888,13 @@ mod bench {
             .skip(1)
             .map(|field| field.parse().unwrap())
             .collect();
+        // No CPU time per request comes of a run with no request in it.
+        if fields[0] == 0 {
+            return Err(format!(
+                "{} completed no request in its measured seconds",
+                mode
+            ));
+        }
         Ok((fields[0], fields[1], fields[2]))
     }
 
@@ -898,12 +932,19 @@ mod bench {
 
     /// Starts a server answering `body`, or `BODY`, as `options` ask, and returns
     /// it with the address it listens on.
-    fn start_server(options: &Options, body: Option<&str>) -> (std::process::Child, String) {
+    fn start_server(
+        options: &Options,
+        body: Option<&str>,
+        status: Option<u16>,
+    ) -> (std::process::Child, String) {
         let exe = std::env::current_exe().unwrap();
         let mut command = Command::new(&exe);
         command.args(options.server_args());
         if let Some(body) = body {
             command.args(["--body", body]);
+        }
+        if let Some(status) = status {
+            command.args(["--status", &status.to_string()]);
         }
         let mut server = command
             .stdout(Stdio::piped())
@@ -925,9 +966,9 @@ mod bench {
     /// Checks that every mode counts only what it should. Each mode must first run
     /// against the right server, so a mode that can't run at all fails the check
     /// here rather than passing below. Then each must reject a run against a server
-    /// answering another body of `BODY`'s length, one answering a shorter body, and
-    /// an address where nothing listens, so no run with a failed request, or a
-    /// short or wrong body, is ever counted. With no `--modes`, it checks every mode
+    /// answering another body of `BODY`'s length, one answering a shorter body, one
+    /// answering `BODY` with status 500, and an address where nothing listens, so
+    /// no run with a failed request, or a short or wrong body, is ever counted. With no `--modes`, it checks every mode
     /// this build can run.
     fn self_check(mut options: Options) {
         let exe = std::env::current_exe().unwrap();
@@ -937,7 +978,7 @@ mod bench {
         options.warmup = 0;
         options.seconds = 1;
 
-        let (mut server, addr) = start_server(&options, None);
+        let (mut server, addr) = start_server(&options, None, None);
         options.addr = addr;
         let mut broken = Vec::new();
         for mode in &options.modes {
@@ -965,17 +1006,20 @@ mod bench {
             .collect();
         assert_eq!(same_length.len(), BODY.len());
         let mut accepted = Vec::new();
-        for (what, body) in [
+        let body = std::str::from_utf8(BODY).unwrap();
+        for (what, body, status) in [
             (
                 "another body of the same length",
                 Some(same_length.as_str()),
+                None,
             ),
-            ("a shorter body", Some("wrong")),
-            ("no server", None),
+            ("a shorter body", Some("wrong"), None),
+            ("the right body with status 500", Some(body), Some(500)),
+            ("no server", None, None),
         ] {
             let server = match body {
                 Some(body) => {
-                    let (server, addr) = start_server(&options, Some(body));
+                    let (server, addr) = start_server(&options, Some(body), status);
                     options.addr = addr;
                     Some(server)
                 }
@@ -1003,8 +1047,8 @@ mod bench {
             accepted
         );
         println!(
-            "self-check passed: every mode runs, and rejects a wrong body, a short body \
-             and failed requests"
+            "self-check passed: every mode runs, and rejects a wrong body, a short body, \
+             an error status and failed requests"
         );
     }
 

@@ -332,21 +332,6 @@ pub enum ClientStrategy {
     Shared(Arc<Client>),
 }
 
-impl ClientStrategy {
-    /// A client for one user: a new one for `Individual`, or a clone of the shared
-    /// client, which shares its connection pool, for `Shared`. Users get theirs
-    /// through [`BuilderClients::user_client`].
-    #[cfg(test)]
-    pub(crate) fn user_client(&self) -> Result<Client, reqwest::Error> {
-        match self {
-            ClientStrategy::Individual(config) => {
-                create_reqwest_client_with_cookies(config).map(|user| user.client)
-            }
-            ClientStrategy::Shared(shared) => Ok(Client::clone(shared)),
-        }
-    }
-}
-
 /// How users get their clients from a client builder, and whether they ask for
 /// gzip as the builder resolved it.
 #[derive(Clone, Debug)]
@@ -362,7 +347,8 @@ pub(crate) struct BuilderClients {
 }
 
 impl BuilderClients {
-    /// A client for one user, as [`ClientStrategy::user_client`] gives it.
+    /// A client for one user: a new one for `Individual`, or a clone of the shared
+    /// client, which shares its connection pool, for `Shared`.
     pub(crate) fn user_client(&self) -> Result<UserClient, reqwest::Error> {
         match &self.strategy {
             ClientStrategy::Individual(config) => create_reqwest_client_with_cookies(config),
@@ -847,6 +833,21 @@ mod tests {
         }
     }
 
+    /// How users of a load test whose client builder gave `strategy` get their
+    /// clients, as the load test hands them out.
+    fn builder_clients(strategy: ClientStrategy) -> BuilderClients {
+        BuilderClients {
+            strategy,
+            gzip: false,
+            #[cfg(feature = "raw-hyper")]
+            raw: crate::raw_hyper::RawSettings::new(
+                &GooseClientConfig::default(),
+                #[cfg(feature = "cookies")]
+                None,
+            ),
+        }
+    }
+
     /// Every path that builds a user's client, and the shared client, builds it over
     /// the one verifier, which is built once in the process (the build count).
     #[cfg(not(feature = "native-tls"))]
@@ -857,10 +858,10 @@ mod tests {
             crate::GooseConfiguration::parse_args_default(&Vec::<&str>::new()).unwrap();
 
         // A load test that set a client builder with cookies.
-        let strategy = GooseClientBuilder::new().build_strategy();
+        let clients_of = builder_clients(GooseClientBuilder::new().build_strategy());
         let before = clients();
         for _ in 0..3 {
-            strategy.user_client().unwrap();
+            clients_of.user_client().unwrap();
         }
         assert_eq!(clients() - before, 3, "client builder with cookies");
 
@@ -983,8 +984,7 @@ mod tests {
         let before = clients();
 
         // A load test that set a client builder with cookies.
-        GooseClientBuilder::new()
-            .build_strategy()
+        builder_clients(GooseClientBuilder::new().build_strategy())
             .user_client()
             .unwrap();
         // A user created without a client, as in a load test with no client builder.
