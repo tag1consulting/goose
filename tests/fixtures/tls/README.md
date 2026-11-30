@@ -2,18 +2,24 @@
 
 - `ca.pem`: the test CA, `CN=Goose test CA`. No system trusts it. Its key is
   not kept.
-- `localhost.pem`, `localhost.key`: the certificate and PKCS#8 key the test TLS
-  server in `tests/common/tls_server.rs` serves, for `localhost` and
-  `127.0.0.1`, signed by the test CA.
+- `localhost.pem`: the certificate the test TLS server in
+  `tests/common/tls_server.rs` presents, for `localhost` and `127.0.0.1`,
+  signed by the test CA.
+- `localhost.key`: that certificate's private key (PKCS#8), which the server
+  signs its handshakes with.
 
 **`localhost.pem` expires on 2029-03-04** (the CA on 2126-11-06). Regenerate
-before then, from the repository root, with OpenSSL 3:
+before then, from the repository root, with OpenSSL 3 or later:
 
 ```bash
 tests/fixtures/tls/generate.sh
 ```
 
-then commit all three files and update the expiry date above.
+macOS ships LibreSSL as `/usr/bin/openssl`, which writes EC keys rustls cannot
+read, so the script refuses it; point `OPENSSL` at another binary, such as
+Homebrew's: `OPENSSL=$(brew --prefix openssl)/bin/openssl tests/fixtures/tls/generate.sh`.
+The script replaces the fixtures only once all three are made and checked.
+Then commit all three files and update the expiry date above.
 
 ## Why the certificate looks the way it does
 
