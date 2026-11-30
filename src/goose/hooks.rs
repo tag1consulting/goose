@@ -124,15 +124,15 @@ pub enum ResponseOutcome {
     /// allows it for this request's method (see [`RetryPolicy`]) and the
     /// attempt cap hasn't been reached; otherwise treated as `Accept`.
     /// `hide_this_attempt` only marks the retried attempt as one whose time
-    /// Goose should also add to `hidden_time_us` — it carries no duration;
+    /// Goose should also add to `hidden_time_us`. It carries no duration:
     /// Goose always measures the attempt itself.
     Retry { hide_this_attempt: bool },
 }
 
 /// Whether an `on_response` hook's `Retry` is honored for a non-idempotent
-/// method (default: no — replaying a `POST` against a live backend can
-/// duplicate a side effect the first attempt already caused, and Goose has
-/// no way to tell whether it did).
+/// method. By default it is not: replaying a `POST` against a live backend
+/// can repeat a side effect the first attempt already caused, and Goose has
+/// no way to tell whether it did.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RetryPolicy {
     allow_non_idempotent: bool,
@@ -175,9 +175,8 @@ pub type OnResponseHook = Arc<
 pub type AsyncBeforeSendHook =
     Arc<dyn Fn(HeaderMap) -> futures::future::BoxFuture<'static, HeaderMap> + Send + Sync>;
 
-/// Every hook a `GooseAttack` registered, shared read-only (behind one
-/// `Arc`, cloned — a pointer bump — into every `GooseUser`) once the attack
-/// starts.
+/// Every hook a `GooseAttack` registered, shared read only by every
+/// `GooseUser` through one `Arc` once the attack starts.
 #[derive(Default, Clone)]
 pub struct HookSet {
     pub(crate) before_send: Vec<BeforeSendHook>,
@@ -186,9 +185,8 @@ pub struct HookSet {
 }
 
 impl HookSet {
-    /// Whether any `before_send` hook, sync or async, is registered — the
-    /// one check both call sites in `GooseUser::send_request` need, kept in
-    /// one place so they can't drift apart.
+    /// Whether any `before_send` hook, sync or async, is registered: the
+    /// check both call sites in `GooseUser` need, kept in one place.
     pub(crate) fn has_before_send(&self) -> bool {
         !self.before_send.is_empty() || !self.before_send_async.is_empty()
     }

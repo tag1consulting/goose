@@ -13,8 +13,8 @@
 //! ```text
 //! cargo run --release --example bench_hooks --features request-hooks -- b 20000
 //! ```
-//! Arms: a (plain `GooseUser::request`, no hook machinery reachable — only
-//! meaningful built without `request-hooks`), b (feature on, no hooks), c
+//! Arms: a (plain `GooseUser::request`, no hook code reachable; meaningful
+//! only when built without `request-hooks`), b (feature on, no hooks), c
 //! (one sync before_send hook), d (one sync on_response hook), e (five
 //! hooks), f (one async before_send hook), g (one on_response hook that
 //! retries once on a 503 the server returns every tenth request).
@@ -125,8 +125,8 @@ fn clk_tck() -> f64 {
         .unwrap_or(100.0)
 }
 
-/// This process's own total (user + system) CPU time so far, in seconds —
-/// never the server's, which lives in a different process.
+/// This process's own total (user + system) CPU time so far, in seconds.
+/// The server runs in a different process, so its time is never included.
 fn process_cpu_seconds(clk_tck: f64) -> f64 {
     let stat = std::fs::read_to_string("/proc/self/stat").expect("read /proc/self/stat");
     // The `comm` field (2nd) can itself contain spaces or parentheses, so

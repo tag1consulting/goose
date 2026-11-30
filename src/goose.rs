@@ -2386,8 +2386,8 @@ impl GooseUser {
     /// **prepare**: everything before the throttle. Resolves the
     /// [`RequestBuilder`] and this request's name, reading to the end any
     /// body an earlier response dropped unread first, so its connection is
-    /// back in the pool before this request goes out — before the request
-    /// is started, so none of this is part of the request's measured time.
+    /// back in the pool before this request goes out. This comes before the
+    /// request is started, so none of it is part of the request's time.
     async fn prepare_request(
         &mut self,
         request: &mut GooseRequest<'_>,
@@ -2408,13 +2408,10 @@ impl GooseUser {
         Ok((request_builder, request_name))
     }
 
-    /// **send**: the throttle token through the response duration (time to
-    /// first byte). With the `request-hooks` feature and no hook
-    /// registered, this is the same sequence `main` runs, just reached
-    /// through this private method instead of inline; with a hook
-    /// registered, `before_send` and `on_response` run at the seams this
-    /// function's doc comments mark, and a hook-driven retry loops this
-    /// function's send/resend-on-close/measure sequence again.
+    /// **send**: from the throttle slot to the response duration (time to
+    /// first byte). With the `request-hooks` feature, `before_send` hooks
+    /// run just before the send and `on_response` hooks just after it, and
+    /// a retry one of them asks for is sent and timed here.
     async fn send_request(
         &mut self,
         request_builder: RequestBuilder,
@@ -2672,16 +2669,15 @@ impl GooseUser {
                         if policy.permits(built_method) && *attempts < hooks::MAX_ATTEMPTS {
                             // Honored: stop here and retry. A hook registered
                             // after this one does not see this attempt's
-                            // response at all — it will see whatever attempt
-                            // replaces it.
+                            // response; it sees the attempt that replaces it.
                             retry_requested = Some(hide_this_attempt);
                             break;
                         }
                         // Not honored (non-idempotent without opt-in, or the
                         // attempt cap reached): this response is still going
                         // to be the final one, so every other registered
-                        // on_response hook must still see it — continue the
-                        // loop rather than silently skipping them.
+                        // on_response hook must still see it: carry on with
+                        // the loop rather than skip them.
                         debug!(
                             "[user {}]: an on_response hook asked to retry; not honored (a non-idempotent method without opt-in, or the attempt cap was reached)",
                             self.weighted_users_index + 1
