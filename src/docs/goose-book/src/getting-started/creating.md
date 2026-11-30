@@ -166,30 +166,26 @@ Here `checkout_flow` stands for a transaction function of your own that makes se
 ```rust,ignore
 use goose::prelude::*;
 
-#[derive(Clone)]
-struct Token(String);
-
 #[tokio::main]
 async fn main() -> Result<(), GooseError> {
     GooseAttack::initialize()?
-        .set_before_send_hook(|headers, _method, _url, user| {
+        .set_before_send_hook(|headers, _method, _url, _user| {
             headers.insert("x-load-test", "goose".parse().unwrap());
-            // A token a transaction stored with `user.set_session_data(Token(...))`.
-            if let Some(token) = user.get_session_data::<Token>() {
-                headers.insert("authorization", format!("Bearer {}", token.0).parse().unwrap());
-            }
         })
-        .register_scenario(scenario!("LoadtestTransactions")
-            .register_transaction(transaction!(loadtest_index))
-        )
+        .register_scenario(scenario!("LoadTest").register_transaction(transaction!(index)))
         .execute()
         .await?;
 
     Ok(())
 }
+
+async fn index(user: &mut GooseUser) -> TransactionResult {
+    let _ = user.get("/").await?.discard_body().await;
+    Ok(())
+}
 ```
 
-The hook runs on every request, those of `test_start` and `test_stop` too. It runs inside the request's timed window, so its cost counts in the response time: keep it quick and never block in it. Registering a second hook replaces the first. The request log shows the headers as they were before the hook ran.
+The hook runs on every request, those of `test_start` and `test_stop` too. It can read per user state through the user, such as a token a transaction stored with `set_session_data`; a transaction can also request an absolute URL on another host, so check the URL's host before adding a credential. The hook runs inside the request's timed window, so its cost counts in the response time: keep it quick and never block in it. A redirect the client follows carries the headers the hook set, without running it again. Registering a second hook replaces the first. The request log shows the headers as they were before the hook ran.
 
 A hook cannot retry a request. A load test should record each attempt as a request of its own, so its failures and response times show in the metrics: to retry, loop in the transaction, checking each response and sending the request again.
 

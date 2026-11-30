@@ -208,3 +208,43 @@ async fn without_a_hook_no_header_is_added() {
     with_header.assert_calls(2);
     without_header.assert_calls(2);
 }
+
+async fn get_first(user: &mut GooseUser) -> TransactionResult {
+    let _ = user.get("/first").await?.discard_body().await;
+    Ok(())
+}
+
+/// A redirect the client follows carries the headers the hook set, and the
+/// hook runs once, with the URL the transaction requested.
+#[tokio::test]
+async fn a_redirect_carries_the_hook_headers_without_running_it_again() {
+    let server = MockServer::start();
+    let first = server.mock(|when, then| {
+        when.method(GET)
+            .path("/first")
+            .header("x-hook", "GET /first");
+        then.status(302).header("location", "/second");
+    });
+    let second = server.mock(|when, then| {
+        when.method(GET)
+            .path("/second")
+            .header("x-hook", "GET /first");
+        then.status(200);
+    });
+    let paths = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hook_paths = paths.clone();
+
+    let scenario = scenario!("Hook").register_transaction(transaction!(get_first));
+    common::build_load_test(configuration(&server, "1", "1"), vec![scenario], None, None)
+        .set_before_send_hook(move |headers, method, url, user| {
+            hook_paths.lock().unwrap().push(url.path().to_string());
+            add_x_hook(headers, method, url, user);
+        })
+        .execute()
+        .await
+        .unwrap();
+
+    first.assert_calls(1);
+    second.assert_calls(1);
+    assert_eq!(*paths.lock().unwrap(), vec!["/first".to_string()]);
+}

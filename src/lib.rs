@@ -1351,7 +1351,12 @@ impl GooseAttack {
     /// It runs inside the request's timed window, so its cost counts in the
     /// response time: it must not block. A request sent again after the server
     /// closed the connection carries the headers the hook set, without running it
-    /// again. The request log shows the headers as they were before the hook ran.
+    /// again, and so does a redirect the client follows: the hook sees only the
+    /// URL the transaction requested. The request log shows the headers as they
+    /// were before the hook ran.
+    ///
+    /// A transaction can request an absolute URL on another host, so check the
+    /// URL's host before adding a credential.
     ///
     /// Calling this again replaces the earlier hook.
     ///
