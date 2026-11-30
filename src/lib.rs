@@ -864,6 +864,8 @@ pub struct GooseAttack {
     worker_data_hook: Option<Arc<WorkerDataHook>>,
     /// What the hook returned for this process, given to every user.
     worker_data: Option<Arc<[u8]>>,
+    /// The hook [`GooseAttack::set_before_send_hook`] registered.
+    before_send_hook: Option<Arc<dyn goose::BeforeSendHook>>,
     /// Everything a Gaggle manager or worker keeps, and the shadow merge.
     #[cfg(feature = "gaggle")]
     gaggle: gaggle::run::GaggleState,
@@ -998,6 +1000,7 @@ impl GooseAttack {
             user_ordinals: std::collections::VecDeque::new(),
             worker_data_hook: None,
             worker_data: None,
+            before_send_hook: None,
             #[cfg(feature = "gaggle")]
             gaggle: Default::default(),
             defaults: GooseDefaults::default(),
@@ -1056,6 +1059,7 @@ impl GooseAttack {
             user_ordinals: std::collections::VecDeque::new(),
             worker_data_hook: None,
             worker_data: None,
+            before_send_hook: None,
             #[cfg(feature = "gaggle")]
             gaggle: Default::default(),
             defaults: GooseDefaults::default(),
@@ -1332,6 +1336,50 @@ impl GooseAttack {
         F: Fn(&WorkerShare) -> Vec<u8> + Send + Sync + 'static,
     {
         self.worker_data_hook = Some(Arc::new(hook));
+        self
+    }
+
+    /// Run a hook on every request just before it is sent, to change its headers:
+    /// sign the request, add an auth token or a trace header, say. The hook is
+    /// given the request's headers to change, its method and URL, and the user
+    /// sending it.
+    ///
+    /// It runs on every request, those of `test_start` and `test_stop` too. It can
+    /// read per user state through the [`GooseUser`], such as a token a transaction
+    /// stored with
+    /// [`set_session_data`](./goose/struct.GooseUser.html#method.set_session_data).
+    /// It runs inside the request's timed window, so its cost counts in the
+    /// response time: it must not block. A request sent again after the server
+    /// closed the connection carries the headers the hook set, without running it
+    /// again. The request log shows the headers as they were before the hook ran.
+    ///
+    /// Calling this again replaces the earlier hook.
+    ///
+    /// # Example
+    /// ```rust
+    /// use goose::prelude::*;
+    ///
+    /// #[tokio::main]
+    /// async fn main() -> Result<(), GooseError> {
+    ///     GooseAttack::initialize()?
+    ///         .set_before_send_hook(|headers, _method, _url, _user| {
+    ///             headers.insert("x-load-test", "goose".parse().unwrap());
+    ///         })
+    ///         .register_scenario(scenario!("LoadTest").register_transaction(transaction!(index)));
+    ///
+    ///     Ok(())
+    /// }
+    ///
+    /// async fn index(user: &mut GooseUser) -> TransactionResult {
+    ///     let _ = user.get("/").await?.discard_body().await;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn set_before_send_hook<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(&mut http::HeaderMap, &http::Method, &url::Url, &GooseUser) + Send + Sync + 'static,
+    {
+        self.before_send_hook = Some(Arc::new(hook));
         self
     }
 
@@ -2800,6 +2848,7 @@ impl GooseAttack {
                     .transpose()?,
                 self.users_gzip(),
             )?;
+            user.before_send_hook.clone_from(&self.before_send_hook);
             let function = &t.function;
             let _ = function(&mut user).await;
             // Read any body the transaction dropped unread, as a user does.
@@ -2828,6 +2877,7 @@ impl GooseAttack {
                     .transpose()?,
                 self.users_gzip(),
             )?;
+            user.before_send_hook.clone_from(&self.before_send_hook);
             let function = &t.function;
             let _ = function(&mut user).await;
             // Read any body the transaction dropped unread, as a user does.
@@ -3187,6 +3237,11 @@ impl GooseAttack {
 
                 // The worker data hook's bytes, shared by every user.
                 thread_user.worker_data.clone_from(&self.worker_data);
+
+                // The before send hook, shared by every user.
+                thread_user
+                    .before_send_hook
+                    .clone_from(&self.before_send_hook);
 
                 // Copy the GooseUser-metrics sender channel, used by all threads.
                 thread_user.metrics_channel =

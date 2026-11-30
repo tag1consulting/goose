@@ -1288,6 +1288,24 @@ impl Clone for Box<dyn GooseUserData> {
     }
 }
 
+/// A hook [`GooseAttack::set_before_send_hook`](../struct.GooseAttack.html#method.set_before_send_hook)
+/// registered.
+pub(crate) trait BeforeSendHook:
+    Fn(&mut http::HeaderMap, &http::Method, &Url, &GooseUser) + Send + Sync
+{
+}
+
+impl<F> BeforeSendHook for F where
+    F: Fn(&mut http::HeaderMap, &http::Method, &Url, &GooseUser) + Send + Sync
+{
+}
+
+impl Debug for dyn BeforeSendHook {
+    fn fmt(&self, fmt: &mut Formatter<'_>) -> fmt::Result {
+        write!(fmt, "BeforeSendHook")
+    }
+}
+
 /// An individual user state, repeatedly running all [`Transaction`](./struct.Transaction.html)s
 /// in a specific [`Scenario`](./struct.Scenario.html).
 #[derive(Debug)]
@@ -1383,6 +1401,8 @@ pub struct GooseUser {
     /// The bytes [`GooseAttack::set_worker_data`](../struct.GooseAttack.html#method.set_worker_data)'s
     /// hook returned for this process, shared by every user.
     pub(crate) worker_data: Option<Arc<[u8]>>,
+    /// The attack's before send hook, run on each request just before it is sent.
+    pub(crate) before_send_hook: Option<Arc<dyn BeforeSendHook>>,
     /// Response bodies this user's requests returned and the test dropped unread,
     /// read to the end before the user's next request and when a transaction ends.
     unread_bodies: UnreadBodies,
@@ -1437,6 +1457,7 @@ impl Clone for GooseUser {
             counter_key_buf: String::new(),
             request_counter_key: String::new(),
             worker_data: self.worker_data.clone(),
+            before_send_hook: self.before_send_hook.clone(),
             // A clone is another user: it reads only the bodies its own requests drop.
             unread_bodies: UnreadBodies::default(),
             reading_bodies: Vec::new(),
@@ -1535,6 +1556,7 @@ impl GooseUser {
             counter_key_buf: String::new(),
             request_counter_key: String::new(),
             worker_data: None,
+            before_send_hook: None,
             unread_bodies: UnreadBodies::default(),
             reading_bodies: Vec::new(),
             unread_body_totals: None,
@@ -2415,6 +2437,21 @@ impl GooseUser {
         if self.gzip {
             let headers = built_request.headers_mut().entry(header::ACCEPT_ENCODING);
             headers.or_insert(header::HeaderValue::from_static("gzip"));
+        }
+
+        // The load test's before send hook, after Goose's own headers. It runs inside
+        // the request's timed window, so its cost counts in the response time.
+        if let Some(hook) = &self.before_send_hook {
+            // Take the headers out to lend the method and URL alongside them; an empty
+            // HeaderMap does not allocate.
+            let mut headers = std::mem::take(built_request.headers_mut());
+            hook(
+                &mut headers,
+                built_request.method(),
+                built_request.url(),
+                self,
+            );
+            *built_request.headers_mut() = headers;
         }
 
         // Keep a copy of an idempotent request, to send it once more if the server
