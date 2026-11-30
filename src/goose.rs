@@ -1557,20 +1557,13 @@ impl GooseUser {
         Self::single_with_client(base_url, configuration, None, !configuration.no_gzip)
     }
 
-    /// Experimental, behind the `request-hooks` feature: attach a
-    /// `before_send` hook directly to this user, without going through a
-    /// `GooseAttack`. Exists for tests and the design investigation's
-    /// benchmark harness; a real load test registers hooks on the
-    /// `GooseAttack` instead (`GooseAttack::register_before_send_hook`),
-    /// which is what every user in the attack then shares. See
-    /// `src/docs/goose-book/src/design/request-hooks.md`.
+    // For the bench_hooks example, which times a single user outside a
+    // GooseAttack; a load test registers hooks on the GooseAttack.
+    #[doc(hidden)]
     #[cfg(feature = "request-hooks")]
     pub fn with_before_send_hook<F>(mut self, hook: F) -> Self
     where
-        F: Fn(&mut hooks::HookRequestParts, &mut GooseUser) -> hooks::BeforeSendOutcome
-            + Send
-            + Sync
-            + 'static,
+        F: Fn(&mut hooks::HookRequestParts, &mut GooseUser) + Send + Sync + 'static,
     {
         Arc::get_mut(&mut self.hooks)
             .expect("no other reference to a freshly built user's hooks exists yet")
@@ -1579,16 +1572,12 @@ impl GooseUser {
         self
     }
 
-    /// [`Self::with_before_send_hook`], for an async `before_send` hook. See
-    /// [`hooks::AsyncBeforeSendHook`] for why its signature differs from the
-    /// sync version.
+    // For the bench_hooks example; GooseAttack has no async registration yet.
+    #[doc(hidden)]
     #[cfg(feature = "request-hooks")]
     pub fn with_before_send_hook_async<F>(mut self, hook: F) -> Self
     where
-        F: Fn(
-                http::HeaderMap,
-            )
-                -> futures::future::BoxFuture<'static, (http::HeaderMap, hooks::BeforeSendOutcome)>
+        F: Fn(http::HeaderMap) -> futures::future::BoxFuture<'static, http::HeaderMap>
             + Send
             + Sync
             + 'static,
@@ -1600,7 +1589,9 @@ impl GooseUser {
         self
     }
 
-    /// [`Self::with_before_send_hook`], for an `on_response` hook.
+    // For the bench_hooks example, which times a single user outside a
+    // GooseAttack; a load test registers hooks on the GooseAttack.
+    #[doc(hidden)]
     #[cfg(feature = "request-hooks")]
     pub fn with_on_response_hook<F>(mut self, hook: F, retry_policy: hooks::RetryPolicy) -> Self
     where
@@ -2525,31 +2516,13 @@ impl GooseUser {
         #[cfg(feature = "request-hooks")]
         let mut hidden_time_us: u64 = 0;
 
-        // `before_send` hooks mutate the request about to go out. Their own
-        // CPU time falls inside `started`'s window automatically: no extra
-        // timer call makes that true. Checked and skipped at the cost of one
-        // `Vec::is_empty` read when no hook is registered.
-        #[cfg(feature = "request-hooks")]
-        if self.hooks.has_before_send() {
-            self.call_before_send_hooks(&mut built_request).await;
-        }
-
-        // Keep a copy of an idempotent request, to send it once more if the server
-        // closes the connection before responding. None if the body can't be cloned.
-        let resend_request = if is_idempotent(built_request.method()) {
-            built_request.try_clone()
-        } else {
-            None
-        };
-
-        // A second clone, kept only when an `on_response` hook is
-        // registered AND at least one of them has a `RetryPolicy` that
-        // could actually permit retrying this request's method — so a
-        // non-idempotent request under the (default) idempotent-only
-        // policy never pays for a clone that could never be used, and a
-        // request with no `on_response` hook at all never evaluates any of
-        // this. `built_method` exists only inside this same guard, so it is
-        // never cloned on the zero-hook path either.
+        // A copy of the request as the load test built it, before any
+        // `before_send` hook runs, for an `on_response` hook's retry: each
+        // retry runs the `before_send` hooks once on a fresh copy of it, so a
+        // hook that appends a header or signs the request does so once per
+        // attempt. Kept only when an `on_response` hook is registered and one
+        // of their retry policies permits this method, so a request that can
+        // never be retried pays for no copy.
         #[cfg(feature = "request-hooks")]
         let (hook_retry_template, built_method) = if !self.hooks.on_response.is_empty() {
             let built_method = built_request.method().clone();
@@ -2566,6 +2539,22 @@ impl GooseUser {
             (template, Some(built_method))
         } else {
             (None, None)
+        };
+
+        // `before_send` hooks change the request about to go out. Their CPU
+        // time falls inside `started`'s window with no extra timer call. With
+        // no hook registered this costs one `Vec::is_empty` check.
+        #[cfg(feature = "request-hooks")]
+        if self.hooks.has_before_send() {
+            self.call_before_send_hooks(&mut built_request).await;
+        }
+
+        // Keep a copy of an idempotent request, to send it once more if the server
+        // closes the connection before responding. None if the body can't be cloned.
+        let resend_request = if is_idempotent(built_request.method()) {
+            built_request.try_clone()
+        } else {
+            None
         };
 
         // Make the actual request.
@@ -2628,41 +2617,20 @@ impl GooseUser {
     }
 
     /// Experimental, behind `request-hooks`: runs every registered
-    /// `before_send` hook against `built_request`, in registration order.
-    /// A `FailWith` outcome is specified (see the design doc) but not
-    /// honored by this prototype — fault injection via `before_send` is a
-    /// follow-up, not exercised by the benchmark this feature exists to
-    /// run.
+    /// `before_send` hook against `built_request`, in registration order,
+    /// the sync hooks first.
     #[cfg(feature = "request-hooks")]
     async fn call_before_send_hooks(&mut self, built_request: &mut reqwest::Request) {
         let hooks = Arc::clone(&self.hooks);
         {
             let mut parts = hooks::HookRequestParts::new(built_request);
             for hook in &hooks.before_send {
-                match hook(&mut parts, self) {
-                    hooks::BeforeSendOutcome::Continue => {}
-                    hooks::BeforeSendOutcome::FailWith(_reason) => {
-                        debug!(
-                            "[user {}]: a before_send hook asked to fail the request; not honored by this prototype",
-                            self.weighted_users_index + 1
-                        );
-                    }
-                }
+                hook(&mut parts, self);
             }
         }
         for hook in &hooks.before_send_async {
             let headers = built_request.headers().clone();
-            let (headers, outcome) = hook(headers).await;
-            *built_request.headers_mut() = headers;
-            match outcome {
-                hooks::BeforeSendOutcome::Continue => {}
-                hooks::BeforeSendOutcome::FailWith(_reason) => {
-                    debug!(
-                        "[user {}]: an async before_send hook asked to fail the request; not honored by this prototype",
-                        self.weighted_users_index + 1
-                    );
-                }
-            }
+            *built_request.headers_mut() = hook(headers).await;
         }
     }
 
@@ -8131,7 +8099,6 @@ mod tests {
         metric
     }
 
-    /// The request log line for `metric` in each format.
     /// `request-hooks` adds `attempts`/`hidden_time_us` to `GooseRequestMetric`'s
     /// JSON and raw (Debug) log lines; its CSV line is unaffected (those two
     /// fields aren't wired into the CSV macro). A default build's expected
@@ -8169,6 +8136,7 @@ mod tests {
         [json, raw, csv.to_string()]
     }
 
+    /// The request log line for `metric` in each format.
     fn request_log_lines(metric: &GooseRequestMetric) -> Vec<String> {
         use crate::logger::{GooseLogFormat, GooseLogger};
         [

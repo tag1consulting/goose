@@ -115,17 +115,6 @@ impl<'a> HookResponseParts<'a> {
     }
 }
 
-/// What a `before_send` hook returns.
-#[derive(Debug, Clone)]
-pub enum BeforeSendOutcome {
-    /// Send the request as built (after any mutation the hook made).
-    Continue,
-    /// Skip the network call entirely and treat this attempt as if the
-    /// given transport error had come back instead. The fault-injection
-    /// use case.
-    FailWith(String),
-}
-
 /// What an `on_response` hook returns.
 #[derive(Debug, Clone, Copy)]
 pub enum ResponseOutcome {
@@ -163,8 +152,7 @@ impl RetryPolicy {
 /// A `before_send` hook: `Send + Sync` so it can be shared across every
 /// user's thread, taking `&mut GooseUser` so it can read or write session
 /// data (e.g. a token an `on_response` hook stashed on an earlier request).
-pub type BeforeSendHook =
-    Arc<dyn Fn(&mut HookRequestParts, &mut GooseUser) -> BeforeSendOutcome + Send + Sync>;
+pub type BeforeSendHook = Arc<dyn Fn(&mut HookRequestParts, &mut GooseUser) + Send + Sync>;
 
 /// An `on_response` hook; see [`BeforeSendHook`] for why it takes
 /// `&mut GooseUser`.
@@ -184,11 +172,8 @@ pub type OnResponseHook = Arc<
 /// costs more than the sync path would for the same mutation; the boxed
 /// future is the other. Both are deliberately paid only when an async hook
 /// is registered.
-pub type AsyncBeforeSendHook = Arc<
-    dyn Fn(HeaderMap) -> futures::future::BoxFuture<'static, (HeaderMap, BeforeSendOutcome)>
-        + Send
-        + Sync,
->;
+pub type AsyncBeforeSendHook =
+    Arc<dyn Fn(HeaderMap) -> futures::future::BoxFuture<'static, HeaderMap> + Send + Sync>;
 
 /// Every hook a `GooseAttack` registered, shared read-only (behind one
 /// `Arc`, cloned — a pointer bump — into every `GooseUser`) once the attack
@@ -225,3 +210,186 @@ impl std::fmt::Debug for HookSet {
 /// retry, including the first attempt. A hook's `Retry` past this cap is
 /// treated as `Accept` with the response already in hand.
 pub(crate) const MAX_ATTEMPTS: u32 = 3;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::GooseConfiguration;
+    use httpmock::{
+        Method::{GET, POST},
+        MockServer,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    fn user(server: &MockServer) -> GooseUser {
+        let configuration = GooseConfiguration::parse_args_default(&[] as &[&str]).unwrap();
+        GooseUser::single(server.base_url().parse().unwrap(), &configuration).unwrap()
+    }
+
+    /// A `before_send` hook runs once on each attempt, on the request as the
+    /// load test built it: a hook that appends a header sends it once on the
+    /// retry too, not once for each time the hook has run.
+    #[tokio::test]
+    async fn a_retry_runs_before_send_once() {
+        let server = MockServer::start();
+        let seen: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let recorded = seen.clone();
+        let mock = server.mock(|when, then| {
+            when.method(GET).path("/").is_true(move |request| {
+                let count = request.headers().get_all("x-trace").iter().count();
+                recorded.lock().unwrap().push(count);
+                true
+            });
+            then.status(200);
+        });
+        let retried = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut user = user(&server)
+            .with_before_send_hook(|request, _user| {
+                request
+                    .headers_mut()
+                    .append("x-trace", http::HeaderValue::from_static("1"));
+            })
+            .with_on_response_hook(
+                move |_response, _user| {
+                    if retried.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        ResponseOutcome::Accept
+                    } else {
+                        ResponseOutcome::Retry {
+                            hide_this_attempt: false,
+                        }
+                    }
+                },
+                RetryPolicy::default(),
+            );
+
+        let goose = user.get("/").await.unwrap();
+        assert_eq!(goose.request.attempts, 2);
+        mock.assert_calls(2);
+        let seen = seen.lock().unwrap();
+        assert!(!seen.is_empty());
+        assert!(seen.iter().all(|&count| count == 1), "{:?}", *seen);
+    }
+
+    /// How long the mock server waits before each response in the retry
+    /// tests, so each attempt takes at least this long.
+    const DELAY: Duration = Duration::from_millis(50);
+
+    /// A GET to a server that always answers 503 after `DELAY`, with one
+    /// `on_response` hook that retries a 503 once, hiding the retried
+    /// attempt's time when `hide`.
+    async fn retry_a_503_once(hide: bool) -> crate::metrics::GooseRequestMetric {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(GET).path("/");
+            then.status(503).delay(DELAY);
+        });
+        let retried = AtomicBool::new(false);
+        let mut user = user(&server).with_on_response_hook(
+            move |response, _user| match response {
+                Ok(parts)
+                    if parts.status() == StatusCode::SERVICE_UNAVAILABLE
+                        && !retried.swap(true, Ordering::Relaxed) =>
+                {
+                    ResponseOutcome::Retry {
+                        hide_this_attempt: hide,
+                    }
+                }
+                _ => ResponseOutcome::Accept,
+            },
+            RetryPolicy::default(),
+        );
+        let goose = user.get("/").await.unwrap();
+        mock.assert_calls(2);
+        goose.request
+    }
+
+    /// A retried 503 is sent twice and `response_time` covers both attempts;
+    /// with the attempt not hidden, `hidden_time_us` stays 0.
+    #[tokio::test]
+    async fn a_503_retried_once_counts_both_attempts() {
+        let metric = retry_a_503_once(false).await;
+        assert_eq!(metric.attempts, 2);
+        assert!(
+            metric.response_time >= 2 * DELAY.as_millis() as u64,
+            "{}",
+            metric.response_time
+        );
+        assert_eq!(metric.hidden_time_us, 0);
+        assert_eq!(metric.status_code, 503);
+    }
+
+    /// A hidden retry adds its own time to `hidden_time_us`, and
+    /// `response_time` still covers both attempts: hiding never shortens it.
+    #[tokio::test]
+    async fn a_hidden_retry_sets_hidden_time_and_keeps_response_time() {
+        let metric = retry_a_503_once(true).await;
+        assert_eq!(metric.attempts, 2);
+        assert!(
+            metric.response_time >= 2 * DELAY.as_millis() as u64,
+            "{}",
+            metric.response_time
+        );
+        assert!(
+            metric.hidden_time_us >= DELAY.as_micros() as u64,
+            "{}",
+            metric.hidden_time_us
+        );
+        // Only the retried attempt is hidden, not the first.
+        let total_us = metric.response_time * 1000 + metric.response_time_fraction_us as u64;
+        assert!(metric.hidden_time_us < total_us, "{:?}", metric);
+    }
+
+    /// Under the default policy a POST is not retried: it is sent once,
+    /// `attempts` stays 1, and a hook registered after the one that asked for
+    /// the retry still sees the response.
+    #[tokio::test]
+    async fn a_post_is_not_retried_by_default() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST).path("/");
+            then.status(503);
+        });
+        let second_saw = Arc::new(AtomicU32::new(0));
+        let counter = second_saw.clone();
+        let mut user = user(&server)
+            .with_on_response_hook(
+                |_response, _user| ResponseOutcome::Retry {
+                    hide_this_attempt: false,
+                },
+                RetryPolicy::default(),
+            )
+            .with_on_response_hook(
+                move |response, _user| {
+                    assert_eq!(response.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    ResponseOutcome::Accept
+                },
+                RetryPolicy::default(),
+            );
+        let goose = user.post("/", "body").await.unwrap();
+        assert_eq!(goose.request.attempts, 1);
+        assert_eq!(second_saw.load(Ordering::Relaxed), 1);
+        mock.assert_calls(1);
+    }
+
+    /// A hook that always asks to retry stops at `MAX_ATTEMPTS` sends.
+    #[tokio::test]
+    async fn retries_stop_at_the_attempt_cap() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(GET).path("/");
+            then.status(503);
+        });
+        let mut user = user(&server).with_on_response_hook(
+            |_response, _user| ResponseOutcome::Retry {
+                hide_this_attempt: false,
+            },
+            RetryPolicy::default(),
+        );
+        let goose = user.get("/").await.unwrap();
+        assert_eq!(goose.request.attempts, MAX_ATTEMPTS);
+        mock.assert_calls(MAX_ATTEMPTS as usize);
+    }
+}

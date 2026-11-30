@@ -1345,23 +1345,14 @@ impl GooseAttack {
     }
 
     /// Experimental, behind the `request-hooks` feature: register a hook run
-    /// on every request, just before it is sent, able to mutate its headers
-    /// (e.g. sign it, add a trace header). The hook may also return
-    /// `BeforeSendOutcome::FailWith` to ask Goose to skip sending the
-    /// request and treat it as a transport error instead (fault injection);
-    /// **this prototype does not honor that yet** — it is logged and the
-    /// request is sent anyway. See
-    /// `src/docs/goose-book/src/design/request-hooks.md`.
+    /// on every request just before it is sent, which can change its headers
+    /// to sign it or add a trace header, say. On a retry an `on_response`
+    /// hook asked for, it runs again on a fresh copy of the request as the
+    /// load test built it. See the Goose Book's Request Hooks page.
     #[cfg(feature = "request-hooks")]
     pub fn register_before_send_hook<F>(mut self, hook: F) -> Self
     where
-        F: Fn(
-                &mut goose::hooks::HookRequestParts,
-                &mut goose::GooseUser,
-            ) -> goose::hooks::BeforeSendOutcome
-            + Send
-            + Sync
-            + 'static,
+        F: Fn(&mut goose::hooks::HookRequestParts, &mut goose::GooseUser) + Send + Sync + 'static,
     {
         Arc::get_mut(&mut self.hooks)
             .expect("hooks are registered before the attack starts, no other reference exists yet")
@@ -1372,9 +1363,10 @@ impl GooseAttack {
 
     /// Experimental, behind the `request-hooks` feature: register a hook run
     /// on every request's response (or transport error), before success or
-    /// failure is decided. May ask Goose to retry — bounded, and only for
-    /// an idempotent method unless `retry_policy` opts in. See
-    /// `src/docs/goose-book/src/design/request-hooks.md`.
+    /// failure is decided. It may ask Goose to retry, at most
+    /// `MAX_ATTEMPTS` (3) sends in all, and only for an idempotent method
+    /// unless `retry_policy` allows others. See the Goose Book's Request
+    /// Hooks page.
     #[cfg(feature = "request-hooks")]
     pub fn register_on_response_hook<F>(
         mut self,

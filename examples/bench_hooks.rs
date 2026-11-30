@@ -32,8 +32,7 @@ use url::Url;
 
 #[cfg(feature = "request-hooks")]
 use goose::goose::hooks::{
-    BeforeSendOutcome, HookRequestParts, HookResponseParts, ResponseOutcome, RetryPolicy,
-    TransportError,
+    HookRequestParts, HookResponseParts, ResponseOutcome, RetryPolicy, TransportError,
 };
 
 const BODY: &[u8] = b"ok";
@@ -147,11 +146,10 @@ fn base_config() -> GooseConfiguration {
 }
 
 #[cfg(feature = "request-hooks")]
-fn add_header_hook(request: &mut HookRequestParts, _user: &mut GooseUser) -> BeforeSendOutcome {
+fn add_header_hook(request: &mut HookRequestParts, _user: &mut GooseUser) {
     request
         .headers_mut()
         .insert("x-bench-trace", "1".parse().unwrap());
-    BeforeSendOutcome::Continue
 }
 
 #[cfg(feature = "request-hooks")]
@@ -204,9 +202,9 @@ fn build_user(base_url: Url, arm: &str) -> GooseUser {
 #[cfg(feature = "request-hooks")]
 fn add_header_hook_async(
     mut headers: http::HeaderMap,
-) -> futures::future::BoxFuture<'static, (http::HeaderMap, BeforeSendOutcome)> {
+) -> futures::future::BoxFuture<'static, http::HeaderMap> {
     headers.insert("x-bench-trace", "1".parse().unwrap());
-    Box::pin(async move { (headers, BeforeSendOutcome::Continue) })
+    Box::pin(async move { headers })
 }
 
 #[tokio::main]

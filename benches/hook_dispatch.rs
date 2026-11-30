@@ -10,7 +10,7 @@ use std::hint::black_box;
 use std::sync::Arc;
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use goose::goose::hooks::{BeforeSendHook, BeforeSendOutcome, HookRequestParts};
+use goose::goose::hooks::{BeforeSendHook, HookRequestParts};
 use reqwest::{Method, Request};
 use url::Url;
 
@@ -20,7 +20,6 @@ fn add_header_hook() -> BeforeSendHook {
             request
                 .headers_mut()
                 .insert("x-bench-trace", "1".parse().unwrap());
-            BeforeSendOutcome::Continue
         },
     )
 }
@@ -67,8 +66,9 @@ fn bench_n_sync_hooks(c: &mut Criterion) {
             b.iter(|| {
                 let mut parts = HookRequestParts::new(&mut request);
                 for hook in &hooks {
-                    black_box(hook(&mut parts, &mut user));
+                    hook(&mut parts, &mut user);
                 }
+                black_box(&mut parts);
             })
         });
     }
@@ -79,7 +79,7 @@ fn bench_one_async_hook(c: &mut Criterion) {
     let hook: goose::goose::hooks::AsyncBeforeSendHook =
         Arc::new(|mut headers: http::HeaderMap| {
             headers.insert("x-bench-trace", "1".parse().unwrap());
-            Box::pin(async move { (headers, BeforeSendOutcome::Continue) })
+            Box::pin(async move { headers })
         });
     let base_headers = request_with_some_headers().headers().clone();
     c.bench_function("one_async_hook", |b| {

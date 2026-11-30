@@ -148,6 +148,8 @@ mod pdf_print_html_once;
 mod pdf_reports;
 mod redirect;
 mod request_headers;
+#[cfg(feature = "request-hooks")]
+mod request_hooks;
 mod reset_errors;
 mod scenarios;
 mod scheduler;
