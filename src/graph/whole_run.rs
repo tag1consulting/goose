@@ -12,10 +12,11 @@
 //! folds those seconds into a copy of the lines, never into the lines. An
 //! answer so costs the seconds that aged past the 10 minutes since the one
 //! before it, plus the 10 minutes, times the request names, however long
-//! the run. A request counted more than 10 minutes after the second it
-//! started in, such as one from a Gaggle worker that far behind, misses
-//! the lines, as a dashboard only run has already pruned that second; the
-//! report's graphs still count it.
+//! the run; only the first answer on a run that keeps its graph data whole
+//! folds every second older than 10 minutes, once. A request counted more
+//! than 10 minutes after the second it started in misses the lines once
+//! the window or an answer has folded that second, as a dashboard only run
+//! has pruned it by then; the report's graphs still count it.
 
 use super::{GraphData, MovingAverage, TimeSeries, TimeSeriesValue};
 use crate::metrics::dashboard_snapshot::{WholeRunLines as WholeRunLinesBody, GRAPH_KEEP_SECS};
@@ -326,9 +327,9 @@ impl GraphData {
     pub(crate) fn whole_run_lines(&mut self, last: usize) -> WholeRunLinesBody {
         // The seconds a dashboard only run would have pruned by now.
         if let Some(through) = last.checked_sub(GRAPH_KEEP_SECS as usize) {
-            let mut lines = std::mem::take(&mut self.whole_run);
+            let mut lines = std::mem::take(&mut *self.whole_run);
             self.fold_whole_run(&mut lines, through);
-            self.whole_run = lines;
+            *self.whole_run = lines;
         }
         let mut lines = (*self.whole_run).clone();
         self.fold_whole_run(&mut lines, last);
