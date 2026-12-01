@@ -914,9 +914,11 @@ fn drops_bodies(configuration: GooseConfiguration, _: Option<usize>) -> GooseAtt
 }
 
 /// A Gaggle worker's user reads the bodies its transactions drop, as one
-/// process does: one user's 10 requests open at most 2 connections, the
-/// second when a request starts before the last connection is back in the
-/// pool.
+/// process does, and so reuses its connections: one user's 10 requests open
+/// fewer than 5. A body dropped unread closes its connection, so a worker
+/// that stopped reading them would open all 10. Reading them still opens a
+/// second connection, or more, when a request starts before hyper's own
+/// task has put the last one back in the pool, as on a busy machine.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial_test::serial]
 async fn worker_reads_dropped_bodies() {
@@ -936,5 +938,13 @@ async fn worker_reads_dropped_bodies() {
     );
     assert_eq!(counts(&metrics).values().sum::<usize>(), 10);
     let opened = connections.load(std::sync::atomic::Ordering::SeqCst);
-    assert!(opened <= 2, "10 requests opened {} connections", opened);
+    // hyper puts a connection whose body was read back in the pool from a task
+    // of its own, so a request can find the pool empty and open another. That
+    // leaves a spare in the pool once the first connection is back, so each
+    // further connection needs a connection's return held off for a whole
+    // request of its own. Nothing bounds how long a return can be held off, so
+    // this is a margin, not a guarantee: half the requests is above the 3 a
+    // busy CI runner has opened, and below the 10 a worker that drops bodies
+    // unread always opens.
+    assert!(opened < 10 / 2, "10 requests opened {} connections", opened);
 }

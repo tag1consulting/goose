@@ -51,6 +51,7 @@
     - [Proxy](config/proxy.md)
     - [Cookies](config/cookie.md)
     - [TLS And Certificates](config/tls.md)
+    - [Raw Hyper Client](config/raw-hyper.md)
 
 - [Examples](example/overview.md)
     - [Simple](example/simple.md)
@@ -58,6 +59,7 @@
     - [Session](example/session.md)
     - [Basic Authentication](example/basic-auth.md)
     - [GraphQL](example/graphql.md)
+    - [Server Sent Events](example/sse.md)
     - [TCP Load Test](example/tcp.md)
     - [Drupal Memcache](example/drupal-memcache.md)
     - [Umami](example/umami.md)

@@ -19,7 +19,7 @@ The Goose Book documents everything below in full. Its source for `main` is in t
 | `src/config.rs` | Every command line option (clap), `GooseDefault`, and the checks run on them at startup |
 | `src/client.rs` | The HTTP client builder each user's reqwest client is made with |
 | `src/test_plan.rs`, `src/run_shape.rs` | Test plans; every load test runs as test plan steps |
-| `src/throttle.rs` | `--throttle-requests`: a leaky bucket built on a bounded `flume` channel |
+| `src/throttle.rs` | `--throttle-requests`: GCRA, the generic cell rate algorithm, on one shared atomic arrival time |
 | `src/threshold.rs` | `--threshold` pass and fail rules |
 | `src/metrics.rs`, `src/metrics/` | Metrics, including coordinated omission mitigation |
 | `src/report.rs`, `src/report/`, `src/graph.rs` | HTML, Markdown, JSON and PDF reports and their graphs; `src/report/chrome.rs` finds or downloads Chrome for PDF |
