@@ -150,12 +150,15 @@ async fn run(transaction: Transaction, slow: bool, extra: &[&str]) -> (usize, us
     (connections.load(Ordering::SeqCst), counted, metrics)
 }
 
-/// The most connections one user may open while reusing them. hyper returns a
-/// connection whose body was read to the end to the pool from a task of its own, so
-/// the user's next request can find the pool empty and open a second connection;
-/// after that the two are reused. A body dropped unread costs a connection on every
-/// request instead.
-const MOST_REUSED_CONNECTIONS: usize = 2;
+/// The most connections one user may open while reusing them: fewer than half its
+/// requests. hyper returns a connection whose body was read to the end to the pool
+/// from a task of its own, so on a busy machine the user's next request can find the
+/// pool empty and open a second connection. That leaves a spare in the pool once the
+/// first is back, so each further connection needs a connection's return held off
+/// for a whole request of its own; a busy CI runner has opened 3. Nothing bounds how
+/// long a return can be held off, so this is a margin, not a guarantee. A body dropped
+/// unread closes its connection, so it costs one on every request: REQUESTS in all.
+const MOST_REUSED_CONNECTIONS: usize = REQUESTS / 2 - 1;
 
 /// Checks that REQUESTS requests reused the user's connections.
 fn assert_reused(what: &str, connections: usize, counted: usize) {
