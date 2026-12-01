@@ -6884,6 +6884,8 @@ mod tests {
         let (mut goose_attack, mut run_state) =
             plan_holding("2,1s;2,1s", Duration::from_secs(2)).await;
         goose_attack.maintain_attack(&mut run_state).await.unwrap();
+        // The hold's tick sleeps only what is left of its half second.
+        run_state.drift_timer -= Duration::from_millis(500);
         goose_attack.maintain_attack(&mut run_state).await.unwrap();
         assert_eq!(goose_attack.attack_phase, AttackPhase::Maintain);
         assert_eq!(goose_attack.test_plan.current, 2);
