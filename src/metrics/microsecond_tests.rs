@@ -1015,9 +1015,8 @@ fn sub_millisecond_transaction_without_a_zero_reports_its_minimum() {
     assert_eq!(aggregated.response_time_minimum.to_string(), "0.25");
 }
 
-#[test]
-fn request_and_transaction_metrics_carry_their_microseconds() {
-    let mut request = GooseRequestMetric::new(
+fn get_request() -> GooseRequestMetric {
+    GooseRequestMetric::new(
         GooseRawRequest::new(GooseMethod::Get, "/", vec![], ""),
         TransactionDetail {
             scenario_index: 0,
@@ -1028,7 +1027,12 @@ fn request_and_transaction_metrics_carry_their_microseconds() {
         "/",
         0,
         0,
-    );
+    )
+}
+
+#[test]
+fn request_and_transaction_metrics_carry_their_microseconds() {
+    let mut request = get_request();
     request.set_response_duration(Duration::from_micros(2_345));
     assert_eq!(request.response_time, 2);
     assert_eq!(request.response_time_fraction_us, 345);
@@ -1046,6 +1050,18 @@ fn request_and_transaction_metrics_carry_their_microseconds() {
     assert_eq!(transaction.run_time, 1);
     assert_eq!(transaction.run_time_fraction_us, 250);
     assert_eq!(transaction.run_time_micros(), 1_250);
+}
+
+/// `Debug`, the raw request log's format, is written by hand to leave out the
+/// private fractions, so a field added later must be added there too.
+#[test]
+fn raw_request_log_lists_every_serialized_field() {
+    let request = get_request();
+    let raw = format!("{request:?}");
+    let json = serde_json::to_value(&request).unwrap();
+    for key in json.as_object().unwrap().keys() {
+        assert!(raw.contains(&format!(" {key}: ")), "{} missing", key);
+    }
 }
 
 /// A user whose request metrics arrive on the returned channel.

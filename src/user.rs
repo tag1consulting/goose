@@ -116,7 +116,7 @@ pub(crate) async fn user_main(
                     }
                     // Track how much time the GooseUser sleeps during this loop through all Transactions,
                     // used by Coordinated Omission Mitigation.
-                    thread_user.slept += (time::Instant::now() - sleep_timer).as_millis() as u64;
+                    thread_user.slept += sleep_timer.elapsed();
                 }
             }
             // Record a complete iteration running this Scenario.

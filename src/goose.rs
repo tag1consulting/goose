@@ -1206,6 +1206,15 @@ impl GooseDebug {
     }
 }
 
+/// How far past the expected cadence a loop must run to count as a stall. Without it, at a
+/// cadence under a millisecond ordinary jitter of a millisecond or two is more than twice the
+/// cadence and is backfilled as one.
+const CO_MIN_STALL: std::time::Duration = std::time::Duration::from_millis(10);
+
+fn exceeds_cadence(elapsed: std::time::Duration, cadence: std::time::Duration) -> bool {
+    elapsed.saturating_sub(cadence) >= CO_MIN_STALL
+}
+
 /// Used internally by Coordinated Omission Mitigation, tracks the cadence between when the same request
 /// is made as Goose loops through a Scenario. Times are [`std::time::Duration`]s measured from
 /// [`std::time::Instant`]s, so a loop under a millisecond keeps its length.
@@ -1339,7 +1348,7 @@ pub struct GooseUser {
     /// Omission Mitigation.
     request_cadence: GooseRequestCadence,
     /// Tracks how much time is spent sleeping during a loop through all transactions.
-    pub(crate) slept: u64,
+    pub(crate) slept: std::time::Duration,
     /// Buffered request metric awaiting combination with transaction/scenario metrics.
     /// When a scenario iteration completes with exactly one pending request and one
     /// pending transaction, all three are sent as a single [`GooseMetric::All`] message.
@@ -1537,7 +1546,7 @@ impl GooseUser {
             weighted_users_index: usize::MAX,
             load_test_hash,
             request_cadence: GooseRequestCadence::new(),
-            slept: 0,
+            slept: std::time::Duration::ZERO,
             pending_request: None,
             pending_transaction: None,
             metrics_batch: None,
@@ -2942,9 +2951,7 @@ impl GooseUser {
             // Swap out the `slept` counter, which is the total time the GooseUser slept
             // between transactions, a potentially randomly changing value. Reset to 0 for the
             // next loop through all Transactions.
-            self.request_cadence.delays_since_last_time =
-                std::time::Duration::from_millis(self.slept);
-            self.slept = 0;
+            self.request_cadence.delays_since_last_time = std::mem::take(&mut self.slept);
 
             // How much time passed since the last time this GooseUser looped through all
             // transactions, accounting for time waiting between Transactions due to `set_wait_time`.
@@ -2997,7 +3004,7 @@ impl GooseUser {
                     // omission mitigation was disabled.
                     GooseCoordinatedOmissionMitigation::Disabled => unreachable!(),
                 };
-                if elapsed > cadence * 2 {
+                if elapsed > cadence * 2 && exceeds_cadence(elapsed, cadence) {
                     debug!(
                         "user {thread_number}: coordinated_omission_mitigation: elapsed({elapsed:?}) > cadence({cadence:?})"
                     );
@@ -3030,13 +3037,13 @@ impl GooseUser {
                 return Ok(std::time::Duration::ZERO);
             }
 
-            // Generate an info level alert if this specific request took longer than the normal
-            // cadence, as that means this specific request will likely trigger Coordinated
-            // Omission Mitigation. Compared in microseconds, so a cadence under a millisecond
-            // is not read as none.
+            // Generate an info level alert if this specific request took long enough that it
+            // will likely trigger Coordinated Omission Mitigation.
             if self.request_cadence.counter > 3
-                && request_metric.response_time_micros()
-                    > crate::metrics::duration_micros(self.request_cadence.user_cadence)
+                && exceeds_cadence(
+                    std::time::Duration::from_micros(request_metric.response_time_micros()),
+                    self.request_cadence.user_cadence,
+                )
             {
                 let transaction_name = if let Some(transaction_name) = &self.transaction_name {
                     format!(
@@ -6550,9 +6557,9 @@ mod tests {
         (user, configuration, rx)
     }
 
-    /// One loop through the scenario that took `loop_time` (simulated: the
-    /// user's last loop is moved back by it, no real sleep), then one request
-    /// that took `response_time`. Returns the request's metric and the
+    /// One loop through the scenario that took `loop_time`, then one request
+    /// that took `response_time`. The loop ends `loop_time` after the last one
+    /// ended, so no real time enters. Returns the request's metric and the
     /// coordinated omission copy, if mitigation sent one.
     async fn cadence_loop(
         user: &mut GooseUser,
@@ -6560,8 +6567,8 @@ mod tests {
         loop_time: std::time::Duration,
         response_time: std::time::Duration,
     ) -> (GooseRequestMetric, Option<GooseRequestMetric>) {
-        user.request_cadence.last_time = std::time::Instant::now() - loop_time;
-        user.update_request_cadence(0).await;
+        let now = user.request_cadence.last_time + loop_time;
+        user.update_request_cadence_at(now, 0);
         user.record_custom_request_duration("CUSTOM", "/x", response_time, true, Some(200), None)
             .await
             .unwrap();
@@ -6721,7 +6728,7 @@ mod tests {
         let (mut user, configuration, rx) = cadence_user(mode.clone());
         let mut processor = cadence_processor(&configuration, mode);
         let mut copies = Vec::new();
-        for us in [2_000, 2_000, 2_000, 2_000, 500, 6_000] {
+        for us in [2_000, 2_000, 2_000, 2_000, 500, 11_000] {
             let time = std::time::Duration::from_micros(us);
             // Each request is quick: the copy comes with the request after the
             // slow loop.
@@ -6733,11 +6740,58 @@ mod tests {
                 copies.push(copy);
             }
         }
-        // Only the 6 ms loop, 12 times the 500 µs minimum, is a stall.
+        // Only the 11 ms loop is a stall: 10.5 ms past the 500 µs minimum,
+        // where it would be 9 ms past a 2 ms one.
         assert_eq!(copies.len(), 1, "{copies:?}");
-        assert_eq!(copies[0].coordinated_omission_elapsed, 6);
+        assert_eq!(copies[0].coordinated_omission_elapsed, 11);
         assert_eq!(copies[0].user_cadence, 1);
         assert_eq!(cadence_events(&processor).0, 1);
+    }
+
+    /// A user whose loop takes 735 µs, with every 100th loop taking 5 ms:
+    /// more than twice the cadence, but under the floor, so no event. A 50 ms
+    /// stall is still one.
+    #[tokio::test]
+    async fn sub_millisecond_jitter_under_the_floor_is_not_a_stall() {
+        let mode = GooseCoordinatedOmissionMitigation::Average;
+        let (mut user, configuration, rx) = cadence_user(mode.clone());
+        let mut processor = cadence_processor(&configuration, mode);
+        let fast = std::time::Duration::from_micros(735);
+        let mut copies = Vec::new();
+        for i in 0..10_101 {
+            let loop_time = match i {
+                10_000 => std::time::Duration::from_millis(50),
+                _ if i % 100 == 99 => std::time::Duration::from_millis(5),
+                _ => fast,
+            };
+            let (request, copy) = cadence_loop(&mut user, &rx, loop_time, fast).await;
+            processor.process_request_metric_for_test(&request);
+            if let Some(copy) = copy {
+                processor.process_request_metric_for_test(&copy);
+                copies.push((i, copy.coordinated_omission_elapsed));
+            }
+        }
+        assert_eq!(copies, [(10_000, 50)]);
+        assert_eq!(cadence_events(&processor).0, 1);
+    }
+
+    /// At a 40 ms cadence twice the cadence is already past the floor, so a
+    /// stall is any loop over twice the cadence, as without the floor.
+    #[tokio::test]
+    async fn floor_does_not_bind_at_a_40_ms_cadence() {
+        let cadence = std::time::Duration::from_millis(40);
+        assert!(cadence >= CO_MIN_STALL);
+        let (mut user, _configuration, rx) =
+            cadence_user(GooseCoordinatedOmissionMitigation::Minimum);
+        let quick = std::time::Duration::from_millis(1);
+        let twice = cadence * 2;
+        let just_over = twice + std::time::Duration::from_micros(1);
+        let mut stalls = Vec::new();
+        for loop_time in [cadence, cadence, cadence, cadence, twice, just_over] {
+            let (_request, copy) = cadence_loop(&mut user, &rx, loop_time, quick).await;
+            stalls.push(copy.is_some());
+        }
+        assert_eq!(stalls, [false, false, false, false, false, true]);
     }
 
     // --- One recording per request, batches within one second (#713) ---

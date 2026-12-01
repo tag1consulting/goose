@@ -98,7 +98,7 @@ The Markdown report has no adjusted tables. It has the event summary, with all f
 
 ## Console metrics {#console-output}
 
-With mitigation on, Goose logs each request that took longer than the user's cadence, starting with the user's fourth iteration; with mitigation off, it logs none:
+With mitigation on, Goose logs each request that took at least 10 ms longer than the user's cadence, starting with the user's fourth iteration; with mitigation off, it logs none:
 
 ```text
 16:24:37 [INFO] 1.447s into goose attack: "POST http://127.0.0.1:18900/graphql" [200] took abnormally long (1000 ms), transaction name: "Simple Query"
