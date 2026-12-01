@@ -58,7 +58,7 @@ cargo run --release -- --co-mitigation average
 When enabled, this mode:
 - Tracks how long each user takes to run through all of its transactions
 - Backfills synthetic response times for the requests a stalled user did not send
-- Logs an INFO message for each request that took at least 10 milliseconds longer than its user's usual cadence
+- Logs an INFO message for each request that took at least 16 milliseconds longer than its user's usual cadence
 
 ## Understanding Your Results
 
@@ -157,11 +157,11 @@ cargo run --release -- --test-plan "100,30s;100,30s;200,1m30s;200,2m30s;0,1m"
 
 ## How It Works
 
-Each time a [`GooseUser`](https://docs.rs/goose/*/goose/goose/struct.GooseUser.html) starts another run through all the [`Transaction`](https://docs.rs/goose/*/goose/goose/struct.Transaction.html)s of its [`Scenario`](https://docs.rs/goose/*/goose/goose/struct.Scenario.html), Goose measures how long the previous run took, in microseconds, leaving out the time the user slept between transactions because of `set_wait_time`, so a run under a millisecond keeps its length. It keeps each user's fastest, slowest and average run. From the user's fourth run on, the expected cadence is the average, slowest or fastest run, as `--co-mitigation` says; the average includes the run just measured. When the previous run took more than twice the expected cadence, and at least 10 milliseconds more than it, Goose treats it as a stall, so jitter in a run under a millisecond is not taken for one.
+Each time a [`GooseUser`](https://docs.rs/goose/*/goose/goose/struct.GooseUser.html) starts another run through all the [`Transaction`](https://docs.rs/goose/*/goose/goose/struct.Transaction.html)s of its [`Scenario`](https://docs.rs/goose/*/goose/goose/struct.Scenario.html), Goose measures how long the previous run took, in microseconds, leaving out the time the user slept between transactions because of `set_wait_time`, so a run under a millisecond keeps its length. It keeps each user's fastest, slowest and average run. From the user's fourth run on, the expected cadence is the average, slowest or fastest run, as `--co-mitigation` says; the average includes the run just measured. When the previous run took more than twice the expected cadence, and at least 16 milliseconds more than it, Goose treats it as a stall, so jitter in a run under a millisecond is not taken for one.
 
 Every request the user then makes during the run that follows backfills the stall. For each one, Goose records synthetic response times: the length of the stalled run, minus the cadence, minus the request's own response time, then that value minus the cadence again, and so on for as long as the value is greater than the request's own response time. These are the [`response_time`](https://docs.rs/goose/*/goose/metrics/struct.GooseRequestMetric.html#structfield.response_time)s the requests the user would have sent during the stall would have seen. These synthetic times estimate the effect of the slowdown. Goose works these out in microseconds; the request log rounds `coordinated_omission_elapsed` and `user_cadence` to the nearest millisecond, writing 1, not 0, for a cadence under half a millisecond.
 
-Independently, from a user's fourth run on, Goose logs an INFO message for each request whose response time is at least 10 milliseconds longer than the user's expected cadence, its [`user_cadence`](https://docs.rs/goose/*/goose/metrics/struct.GooseRequestMetric.html#structfield.user_cadence). Such a request will likely trigger mitigation. INFO messages are shown on the console by default (`-q` hides them), and are written to the Goose log when it is configured with `--goose-log` and the log level is raised with `-g`.
+Independently, from a user's fourth run on, Goose logs an INFO message for each request whose response time is at least 16 milliseconds longer than the user's expected cadence, its [`user_cadence`](https://docs.rs/goose/*/goose/metrics/struct.GooseRequestMetric.html#structfield.user_cadence). Such a request will likely trigger mitigation. INFO messages are shown on the console by default (`-q` hides them), and are written to the Goose log when it is configured with `--goose-log` and the log level is raised with `-g`.
 
 ## Verification Techniques
 

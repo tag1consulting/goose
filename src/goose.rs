@@ -1207,9 +1207,10 @@ impl GooseDebug {
 }
 
 /// How far past the expected cadence a loop must run to count as a stall. Without it, at a
-/// cadence under a millisecond ordinary jitter of a millisecond or two is more than twice the
-/// cadence and is backfilled as one.
-const CO_MIN_STALL: std::time::Duration = std::time::Duration::from_millis(10);
+/// cadence under a millisecond ordinary jitter is more than twice the cadence and is
+/// backfilled as a stall. 16 ms is the 99.999th percentile of 8.4 million loops of 20 users
+/// with no stall (median 672 µs), rounded up to a whole millisecond.
+const CO_MIN_STALL: std::time::Duration = std::time::Duration::from_millis(16);
 
 fn exceeds_cadence(elapsed: std::time::Duration, cadence: std::time::Duration) -> bool {
     elapsed.saturating_sub(cadence) >= CO_MIN_STALL
@@ -6728,7 +6729,7 @@ mod tests {
         let (mut user, configuration, rx) = cadence_user(mode.clone());
         let mut processor = cadence_processor(&configuration, mode);
         let mut copies = Vec::new();
-        for us in [2_000, 2_000, 2_000, 2_000, 500, 11_000] {
+        for us in [2_000, 2_000, 2_000, 2_000, 500, 17_000] {
             let time = std::time::Duration::from_micros(us);
             // Each request is quick: the copy comes with the request after the
             // slow loop.
@@ -6740,10 +6741,10 @@ mod tests {
                 copies.push(copy);
             }
         }
-        // Only the 11 ms loop is a stall: 10.5 ms past the 500 µs minimum,
-        // where it would be 9 ms past a 2 ms one.
+        // Only the 17 ms loop is a stall: 16.5 ms past the 500 µs minimum,
+        // where it would be 15 ms past a 2 ms one.
         assert_eq!(copies.len(), 1, "{copies:?}");
-        assert_eq!(copies[0].coordinated_omission_elapsed, 11);
+        assert_eq!(copies[0].coordinated_omission_elapsed, 17);
         assert_eq!(copies[0].user_cadence, 1);
         assert_eq!(cadence_events(&processor).0, 1);
     }
