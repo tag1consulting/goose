@@ -3363,6 +3363,17 @@ impl GooseAttack {
         }
     }
 
+    fn step_over(&self) -> bool {
+        let started = self.step_started.unwrap();
+        let ms = self.test_plan.steps[self.test_plan.current].1;
+        // A users ramp step of 0 ms holds until stopped, as when `users` asks for the users running.
+        if self.run_shape.is_some() {
+            util::ms_timer_expired(started, ms)
+        } else {
+            started.elapsed().as_millis() >= ms as u128
+        }
+    }
+
     // Maintain the number of active [`GooseUser`](./goose/struct.GooseUser.html) threads in the
     // active [`GooseAttack`](./struct.GooseAttack.html).
     async fn maintain_attack(
@@ -3370,12 +3381,7 @@ impl GooseAttack {
         goose_attack_run_state: &mut GooseAttackRunState,
     ) -> Result<(), GooseError> {
         // Determine if it's time to move to the next test plan step.
-        if self.test_plan.current < self.test_plan.steps.len()
-            && util::ms_timer_expired(
-                self.step_started.unwrap(),
-                self.test_plan.steps[self.test_plan.current].1,
-            )
-        {
+        if self.test_plan.current < self.test_plan.steps.len() && self.step_over() {
             self.advance_test_plan(goose_attack_run_state);
         } else {
             // A finished user task's allocation, sized to the user's future,
@@ -6911,6 +6917,42 @@ mod tests {
         goose_attack.maintain_attack(&mut run_state).await.unwrap();
         assert_eq!(run_state.users.len(), 1, "a finished task was held");
         assert!(!run_state.users[0].is_finished());
+    }
+
+    /// A test plan in Maintain on the second step of `plan`, started `ago`.
+    async fn plan_holding(plan: &str, ago: Duration) -> (GooseAttack, GooseAttackRunState) {
+        let configuration = GooseConfiguration::parse_args_default(&["--no-telnet"]).unwrap();
+        let mut goose_attack = GooseAttack::initialize_with_config(configuration).unwrap();
+        let mut run_state = goose_attack.initialize_attack().await.unwrap();
+        goose_attack.test_plan = TestPlan::parse(plan).unwrap();
+        goose_attack.test_plan.current = 1;
+        goose_attack.step_started = Some(time::Instant::now() - ago);
+        goose_attack.set_attack_phase(&mut run_state, AttackPhase::Maintain);
+        (goose_attack, run_state)
+    }
+
+    /// A hold of 0 s in a test plan is over at once.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_test_plan_leaves_a_hold_of_0s_at_once() {
+        let (mut goose_attack, mut run_state) =
+            plan_holding("2,1s;2,0s;0,0s", Duration::ZERO).await;
+        goose_attack.maintain_attack(&mut run_state).await.unwrap();
+        assert_eq!(goose_attack.attack_phase, AttackPhase::Decrease);
+    }
+
+    /// A test plan whose last step has users holds them once its time is up.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_test_plan_ending_with_users_holds_them() {
+        let (mut goose_attack, mut run_state) =
+            plan_holding("2,1s;2,1s", Duration::from_secs(2)).await;
+        goose_attack.maintain_attack(&mut run_state).await.unwrap();
+        // The hold's tick sleeps only what is left of its half second.
+        run_state.drift_timer -= Duration::from_millis(500);
+        goose_attack.maintain_attack(&mut run_state).await.unwrap();
+        assert_eq!(goose_attack.attack_phase, AttackPhase::Maintain);
+        assert_eq!(goose_attack.test_plan.current, 2);
     }
 
     /// A load test running `active` users of two scenarios, ramped by
