@@ -53,6 +53,8 @@ mod graph;
 pub mod logger;
 pub mod metrics;
 pub mod prelude;
+#[cfg(feature = "raw-hyper")]
+mod raw_hyper;
 mod report;
 mod run_shape;
 mod runs;
@@ -1340,23 +1342,27 @@ impl GooseAttack {
     }
 
     /// Run a hook on every request just before it is sent, to change its headers:
-    /// sign the request, add an auth token or a trace header, say. The hook is
-    /// given the request's headers to change, its method and URL, and the user
-    /// sending it.
+    /// add an auth token, a trace header or a signature, say. The hook is given the
+    /// request's headers to change, its method and URL, and the user sending it.
     ///
-    /// It runs on every request, those of `test_start` and `test_stop` too. It can
-    /// read per user state through the [`GooseUser`], such as a token a transaction
-    /// stored with
+    /// It runs on every request, those of `test_start` and `test_stop` and raw
+    /// hyper requests too. It can read per user state through the [`GooseUser`],
+    /// such as a token a transaction stored with
     /// [`set_session_data`](./goose/struct.GooseUser.html#method.set_session_data).
-    /// It runs inside the request's timed window, so its cost counts in the
-    /// response time: it must not block. A request sent again after the server
+    /// It never sees the body, so it can sign the method, URL and headers but not
+    /// the body. It runs inside the request's timed window, so its cost counts in
+    /// the response time: it must not block. A request sent again after the server
     /// closed the connection carries the headers the hook set, without running it
     /// again, and so does a redirect the client follows: the hook sees only the
     /// URL the transaction requested. The request log shows the headers as they
     /// were before the hook ran.
     ///
     /// A transaction can request an absolute URL on another host, so check the
-    /// URL's host before adding a credential.
+    /// URL's host before adding a credential. A redirect to another origin keeps
+    /// every header the hook set but `Authorization`, `Cookie`, `Cookie2`,
+    /// `Proxy-Authorization` and `WWW-Authenticate`, which reqwest removes, so put
+    /// a credential in `Authorization` where the server allows it. Raw hyper
+    /// requests follow no redirects.
     ///
     /// Calling this again replaces the earlier hook.
     ///
@@ -1540,9 +1546,17 @@ impl GooseAttack {
                 }
                 // Users ask for gzip as the builder resolved it: see GooseUser::gzip.
                 let gzip = config.gzip;
+                #[cfg(feature = "raw-hyper")]
+                let raw = raw_hyper::RawSettings::new(
+                    &config,
+                    #[cfg(feature = "cookies")]
+                    None,
+                );
                 Some(client::BuilderClients {
                     strategy: config.into_strategy()?,
                     gzip,
+                    #[cfg(feature = "raw-hyper")]
+                    raw,
                 })
             }
             None => None,

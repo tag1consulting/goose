@@ -161,7 +161,7 @@ Here `checkout_flow` stands for a transaction function of your own that makes se
 
 ## Changing Every Request's Headers
 
-`GooseAttack::set_before_send_hook` registers one closure that runs on every request just before it is sent, to sign it, add an auth token or add a trace header. It is given the request's headers to change, its method and URL, and the user sending it:
+`GooseAttack::set_before_send_hook` registers one closure that runs on every request just before it is sent, to add an auth token, a trace header or a signature. It is given the request's headers to change, its method and URL, and the user sending it:
 
 ```rust,ignore
 use goose::prelude::*;
@@ -185,7 +185,9 @@ async fn index(user: &mut GooseUser) -> TransactionResult {
 }
 ```
 
-The hook runs on every request, those of `test_start` and `test_stop` too. It can read per user state through the user, such as a token a transaction stored with `set_session_data`; a transaction can also request an absolute URL on another host, so check the URL's host before adding a credential. The hook runs inside the request's timed window, so its cost counts in the response time: keep it quick and never block in it. A redirect the client follows carries the headers the hook set, without running it again. Registering a second hook replaces the first. The request log shows the headers as they were before the hook ran.
+The hook runs on every request, those of `test_start` and `test_stop` and [raw hyper](../config/raw-hyper.md) requests too. It can read per user state through the user, such as a token a transaction stored with `set_session_data`. It never sees the body, so it can sign the method, URL and headers, but not the body: a signature over the payload, such as an HMAC of the body or the payload hash of AWS SigV4, has to be computed in the transaction. The hook runs inside the request's timed window, so its cost counts in the response time: keep it quick and never block in it. A request sent again after the server closed the connection, and a redirect the client follows, carry the headers the hook set, without running it again. Registering a second hook replaces the first. The request log shows the headers as they were before the hook ran.
+
+Take care where a credential goes. A transaction can request an absolute URL on another host, so check the URL's host before adding one. A redirect to another origin (host, port or scheme) keeps every header the hook set except `Authorization`, `Cookie`, `Cookie2`, `Proxy-Authorization` and `WWW-Authenticate`, which reqwest removes: a custom header such as `x-api-key` goes on to the new host, so put a credential in `Authorization` where the server allows it. Raw hyper requests follow no redirects.
 
 A hook cannot retry a request. A load test should record each attempt as a request of its own, so its failures and response times show in the metrics: to retry, loop in the transaction, checking each response and sending the request again.
 
