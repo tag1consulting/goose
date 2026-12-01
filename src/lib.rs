@@ -3305,13 +3305,18 @@ impl GooseAttack {
         &mut self,
         goose_attack_run_state: &mut GooseAttackRunState,
     ) -> Result<(), GooseError> {
-        // Determine if it's time to move to the next test plan step.
-        if self.test_plan.current < self.test_plan.steps.len()
-            && util::ms_timer_expired(
-                self.step_started.unwrap(),
-                self.test_plan.steps[self.test_plan.current].1,
-            )
-        {
+        // Determine if it's time to move to the next test plan step. A test
+        // plan's step of 0 ms is over at once; a users ramp's holds until
+        // stopped, as when Users asks for the count already running.
+        if self.test_plan.current < self.test_plan.steps.len() && {
+            let ms = self.test_plan.steps[self.test_plan.current].1;
+            let started = self.step_started.unwrap();
+            if self.run_shape.is_none() {
+                started.elapsed().as_millis() >= ms as u128
+            } else {
+                util::ms_timer_expired(started, ms)
+            }
+        } {
             self.advance_test_plan(goose_attack_run_state);
         } else {
             // A finished user task's allocation, sized to the user's future,
@@ -6020,6 +6025,14 @@ mod tests {
             assert_eq!(goose_attack.attack_phase, AttackPhase::Maintain);
             assert_eq!(goose_attack.test_plan.steps, steps);
         }
+
+        // A last step of 0 ms that keeps the users is over at once.
+        let (mut goose_attack, mut run_state) = run("2,1s;2,0s", vec![(2, 1_000), (2, 0)]).await;
+        goose_attack.advance_test_plan(&mut run_state);
+        assert_eq!(goose_attack.attack_phase, AttackPhase::Maintain);
+        goose_attack.maintain_attack(&mut run_state).await.unwrap();
+        assert_eq!(goose_attack.attack_phase, AttackPhase::Decrease);
+        assert_eq!(goose_attack.test_plan.steps.last(), Some(&(0, 0)));
     }
 
     /// Every snapshot the main loop serves carries the stopping flag: the one

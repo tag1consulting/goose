@@ -8591,8 +8591,10 @@ mod test {
             message
         );
         assert!(message.contains("judged when it ends"), "{}", message);
-        // A step that keeps its users is a hold, and so is a last step with users.
-        for plan in ["10,5s;10,5s;0,5s", "10,5s;20,5s", "10,5s;20,5s;20,1m;0,0"] {
+        // A step that keeps its users is a hold, and so is a plan of one step,
+        // which holds until canceled; a longer plan ending with users is not.
+        assert!(warning(&["--threshold", "p95<1s", "--test-plan", "10,5s;20,5s"]).is_some());
+        for plan in ["10,5s;10,5s;0,5s", "10,5s", "10,5s;20,5s;20,1m;0,0"] {
             assert_eq!(
                 warning(&["--threshold", "p95<1s", "--test-plan", plan]),
                 None,

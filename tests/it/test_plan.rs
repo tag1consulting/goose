@@ -287,8 +287,15 @@ async fn plan_ending_with_users_ends_on_its_own() {
         when.method(GET).path("/");
         then.status(200);
     });
-    let dir = std::env::temp_dir().join(format!("goose-plan-ends-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "goose-plan-ends-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
     let report = dir.join("report.html");
 
     let configuration = GooseConfiguration::parse_args_default(&[
@@ -297,6 +304,9 @@ async fn plan_ending_with_users_ends_on_its_own() {
         "--co-mitigation",
         "disabled",
         "--quiet",
+        "--no-telnet",
+        "--throttle-requests",
+        "10",
         "--test-plan",
         "2,1s;2,1s",
         "--report-file",
@@ -313,6 +323,7 @@ async fn plan_ending_with_users_ends_on_its_own() {
         .unwrap();
 
     assert!(metrics.duration >= 2, "{}", metrics.duration);
-    assert!(report.exists());
+    // The file is created empty before the run starts, and written at its end.
+    assert!(std::fs::metadata(&report).unwrap().len() > 0);
     std::fs::remove_dir_all(&dir).unwrap();
 }
