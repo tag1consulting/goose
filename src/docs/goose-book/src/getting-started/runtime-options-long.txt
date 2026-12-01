@@ -230,6 +230,16 @@ Reports:
           Example: --output-dir goose-runs/nightly --report-file. Set in code
           with GooseDefault::OutputDir.
 
+      --keep-runs <N>
+          Keep only the newest N saved runs
+
+          After Goose saves a run, deletes older saved runs in the same parent
+          folder. N counts every saved run there, not only runs of this test.
+          Unset or 0 keeps every run. Only the reports and logs that dashboard
+          Delete removes are deleted; other files stay.
+
+          Example: --keep-runs 10. Set in code with GooseDefault::KeepRuns.
+
       --compress [<LEVEL>]
           Gzip files in the run's folder, 1 to 9
 
