@@ -3799,15 +3799,12 @@ impl GooseConfiguration {
             },
         ]);
 
-        // Configure `keep_runs`.
         self.keep_runs = self.get_value(vec![
-            // Use --keep-runs if set.
             GooseValue {
                 value: self.keep_runs,
                 filter: self.keep_runs.is_none(),
                 message: "keep_runs",
             },
-            // Otherwise use GooseDefault if set.
             GooseValue {
                 value: defaults.keep_runs,
                 filter: defaults.keep_runs.is_none(),
@@ -8120,7 +8117,6 @@ mod test {
         assert_eq!(as_json(&config)["iterations"], 0);
     }
 
-    /// `GooseDefault::KeepRuns` is applied, and `--keep-runs 0` still undoes it.
     #[test]
     fn goose_default_keep_runs_is_applied() {
         let defaults = defaults_with(GooseDefault::KeepRuns, 3);
