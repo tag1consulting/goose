@@ -1223,9 +1223,6 @@ fn exceeds_cadence(elapsed: std::time::Duration, cadence: std::time::Duration) -
 struct GooseRequestCadence {
     /// The last time this GooseUser lopped through its Transactions.
     last_time: std::time::Instant,
-    /// Total time of delays followed each Transaction. This has to be substracted out as it's
-    /// not impacted by the upstream server and it can change randomly affecting the cadence.
-    delays_since_last_time: std::time::Duration,
     /// How many times this GooseUser has looped through all of its Transactions.
     counter: u64,
     /// The minimum time taken to loop through all Transactions, `None` before the first loop.
@@ -1250,7 +1247,6 @@ impl GooseRequestCadence {
     fn new() -> GooseRequestCadence {
         GooseRequestCadence {
             last_time: std::time::Instant::now(),
-            delays_since_last_time: std::time::Duration::ZERO,
             counter: 0,
             minimum_cadence: None,
             maximum_cadence: std::time::Duration::ZERO,
@@ -2938,27 +2934,27 @@ impl GooseUser {
     /// Tracks the time it takes for the current GooseUser to loop through all Transactions
     /// if Coordinated Omission Mitigation is enabled.
     pub(crate) async fn update_request_cadence(&mut self, thread_number: usize) {
-        self.update_request_cadence_at(std::time::Instant::now(), thread_number);
+        // Read the clock only when mitigation is on: this runs on every loop.
+        if self
+            .config
+            .co_mitigation
+            .as_ref()
+            .is_some_and(|mode| mode != &GooseCoordinatedOmissionMitigation::Disabled)
+        {
+            self.update_request_cadence_at(std::time::Instant::now(), thread_number);
+        }
     }
 
     /// [`Self::update_request_cadence`] at `now`, so a test can give simulated times.
+    /// Mitigation must be enabled.
     fn update_request_cadence_at(&mut self, now: std::time::Instant, thread_number: usize) {
         if let Some(co_mitigation) = self.config.co_mitigation.as_ref() {
-            // Return immediately if coordinated omission mitigation is disabled.
-            if co_mitigation == &GooseCoordinatedOmissionMitigation::Disabled {
-                return;
-            }
-
-            // Swap out the `slept` counter, which is the total time the GooseUser slept
-            // between transactions, a potentially randomly changing value. Reset to 0 for the
-            // next loop through all Transactions.
-            self.request_cadence.delays_since_last_time = std::mem::take(&mut self.slept);
-
             // How much time passed since the last time this GooseUser looped through all
-            // transactions, accounting for time waiting between Transactions due to `set_wait_time`.
+            // transactions, leaving out the time it slept between Transactions due to
+            // `set_wait_time`, which starts again from 0 for the next loop.
             let elapsed = now
                 .saturating_duration_since(self.request_cadence.last_time)
-                .saturating_sub(self.request_cadence.delays_since_last_time);
+                .saturating_sub(std::mem::take(&mut self.slept));
 
             // Every loop updates both the fastest and the slowest seen: the first sets both.
             if self
@@ -3001,8 +2997,7 @@ impl GooseUser {
                     GooseCoordinatedOmissionMitigation::Minimum => {
                         self.request_cadence.minimum_cadence.unwrap_or_default()
                     }
-                    // This is not possible as we would have exited already if coordinated
-                    // omission mitigation was disabled.
+                    // Not possible: this is only called with mitigation enabled.
                     GooseCoordinatedOmissionMitigation::Disabled => unreachable!(),
                 };
                 if elapsed > cadence * 2 && exceeds_cadence(elapsed, cadence) {
@@ -6542,8 +6537,6 @@ mod tests {
             }
         }
     }
-
-    // --- Coordinated omission cadence in microseconds ---
 
     /// A user with mitigation `mode`, whose metrics land on the returned channel.
     fn cadence_user(

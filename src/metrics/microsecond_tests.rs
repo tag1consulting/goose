@@ -1057,10 +1057,12 @@ fn request_and_transaction_metrics_carry_their_microseconds() {
 #[test]
 fn raw_request_log_lists_every_serialized_field() {
     let request = get_request();
-    let raw = format!("{request:?}");
+    // Pretty printed, the struct's own fields are the lines indented once, so a
+    // field of `raw` with the same name does not stand in for a missing one.
+    let raw = format!("{request:#?}");
     let json = serde_json::to_value(&request).unwrap();
     for key in json.as_object().unwrap().keys() {
-        assert!(raw.contains(&format!(" {key}: ")), "{} missing", key);
+        assert!(raw.contains(&format!("\n    {key}: ")), "{} missing", key);
     }
 }
 

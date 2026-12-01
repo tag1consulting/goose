@@ -4412,13 +4412,17 @@ impl MetricsProcessor {
             // event reports.
             let mut synthetic_count: u32 = 0;
 
-            let latency_key = self.graph_data.records_synthetic_latency().then(|| {
+            // The same for every synthetic request of this backfill, which at a cadence of
+            // microseconds can run to millions.
+            let key = || {
                 format!(
                     "{} {}",
                     request_metric.raw.method_label(),
                     request_metric.name
                 )
-            });
+            };
+            let latency_key = self.graph_data.records_synthetic_latency().then(key);
+            let registry_key = self.side_effects().then(key);
 
             loop {
                 if response_time > own_time {
@@ -4435,11 +4439,10 @@ impl MetricsProcessor {
                             co_metric.response_time,
                         );
                     }
-                    if self.side_effects() {
-                        let co_key = format!("{} {}", co_metric.raw.method_label(), co_metric.name);
+                    if let Some(key) = registry_key.as_deref() {
                         Self::increment_registry_counter(
                             &self.request_counter_registry,
-                            &co_key,
+                            key,
                             co_metric.success,
                         );
                     }
