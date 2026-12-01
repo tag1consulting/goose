@@ -239,7 +239,7 @@ pub(crate) struct WorkerRun {
     /// The users change whose users are building off the main loop: said
     /// applied once they reach it, as when they were built before it was.
     applying: Option<u64>,
-    /// Whether the whole load test's test plan holds until stopped.
+    /// Whether the whole load test's test plan ends with users running.
     holds: bool,
 }
 
@@ -475,8 +475,8 @@ impl GooseAttack {
     }
 
     /// Whether this worker, at 0 users at the end of its plan, waits for its
-    /// manager rather than ending its run: the whole load test holds until
-    /// stopped, as its users ramp or test plan does.
+    /// manager rather than ending its run: the whole load test's users ramp
+    /// holds until stopped, or its test plan ends with users running.
     pub(crate) fn gaggle_worker_holds(&self) -> bool {
         match self.gaggle.role.as_ref() {
             Some(GaggleRole::Worker(run)) => match self.run_shape.as_ref() {

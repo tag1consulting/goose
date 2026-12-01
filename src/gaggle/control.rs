@@ -120,8 +120,7 @@ pub(crate) struct WorkerPlan {
     pub(crate) steps: Vec<(usize, usize)>,
     /// Every user the plan starts, in the order it starts them.
     pub(crate) users: Vec<User>,
-    /// Whether the whole plan holds until stopped, its last step running
-    /// users.
+    /// Whether the whole plan ends with users running.
     pub(crate) holds: bool,
 }
 

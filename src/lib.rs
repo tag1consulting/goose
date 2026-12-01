@@ -3345,8 +3345,8 @@ impl GooseAttack {
         }
 
         // A Gaggle worker at 0 users at the end of its plan, in a load test
-        // that holds until stopped, waits for more users or for the manager
-        // to stop the run, as the whole load test still runs.
+        // that still has users running, waits for more users or for the
+        // manager to stop the run.
         if goose_attack_run_state.active_users == 0
             && self.test_plan.current >= self.test_plan.steps.len() - 1
             && !goose_attack_run_state.stopping
@@ -5968,6 +5968,58 @@ mod tests {
         assert!(run_state.stopping);
         assert!(goose_attack.configuration.no_autostart);
         assert!(!run_state.shutdown_after_stop);
+    }
+
+    /// A test plan of more than one step ends once its last step's time is
+    /// up, whatever that step's users: the steps stay as written while it
+    /// holds, then a step down to 0 follows, as if the plan ended `0,0s`. A
+    /// plan of one step, from the command line or a Controller, holds.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn test_plan_ends_after_its_last_step() {
+        async fn run(plan: &str, steps: Vec<(usize, usize)>) -> (GooseAttack, GooseAttackRunState) {
+            let configuration = GooseConfiguration::parse_args_default(&[
+                "--no-telnet",
+                "--no-websocket",
+                "--test-plan",
+                plan,
+            ])
+            .unwrap();
+            let mut goose_attack = GooseAttack::initialize_with_config(configuration).unwrap();
+            let mut run_state = goose_attack.initialize_attack().await.unwrap();
+            goose_attack.test_plan = TestPlan { steps, current: 0 };
+            run_state.active_users = 2;
+            goose_attack.set_attack_phase(&mut run_state, AttackPhase::Increase);
+            (goose_attack, run_state)
+        }
+
+        // `2,1s;2,1s`: the first step's end starts the hold, and changes no step.
+        let (mut goose_attack, mut run_state) =
+            run("2,1s;2,1s", vec![(2, 1_000), (2, 1_000)]).await;
+        goose_attack.advance_test_plan(&mut run_state);
+        assert_eq!(goose_attack.attack_phase, AttackPhase::Maintain);
+        assert_eq!(goose_attack.test_plan.steps, [(2, 1_000), (2, 1_000)]);
+        // The hold's end ramps down to 0 at once.
+        goose_attack.advance_test_plan(&mut run_state);
+        assert_eq!(goose_attack.attack_phase, AttackPhase::Decrease);
+        assert_eq!(
+            goose_attack.test_plan.steps,
+            [(2, 1_000), (2, 1_000), (0, 0)]
+        );
+        assert_eq!(goose_attack.test_plan.current, 2);
+        let last = goose_attack.metrics.history.last().unwrap();
+        assert!(matches!(last.action, TestPlanStepAction::Decreasing));
+        assert_eq!(last.users, 2);
+
+        // A plan of one step, and one a Controller started on a running test
+        // with the users running as its first step, hold until canceled.
+        for steps in [vec![(2, 1_000)], vec![(1, 500), (2, 1_000)]] {
+            let (mut goose_attack, mut run_state) = run("2,1s", steps.clone()).await;
+            goose_attack.test_plan.current = steps.len() - 1;
+            goose_attack.advance_test_plan(&mut run_state);
+            assert_eq!(goose_attack.attack_phase, AttackPhase::Maintain);
+            assert_eq!(goose_attack.test_plan.steps, steps);
+        }
     }
 
     /// Every snapshot the main loop serves carries the stopping flag: the one

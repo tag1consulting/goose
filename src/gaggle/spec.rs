@@ -60,9 +60,9 @@ pub(crate) struct WorkerRunSpec {
     /// user: it then runs `test_plan` as one process runs a users ramp, so
     /// a Controller can change its users, rates and run time as it runs.
     pub(crate) ramp: Option<WorkerRamp>,
-    /// Whether the whole load test's test plan holds until stopped, its last
-    /// step running users: a worker whose share of that step is none then
-    /// waits for its manager rather than ending its run.
+    /// Whether the whole load test's test plan ends with users running: a
+    /// worker whose share of them is none then waits for its manager rather
+    /// than ending its run.
     pub(crate) holds: bool,
     pub(crate) iterations: Option<usize>,
     pub(crate) co_mitigation: Option<GooseCoordinatedOmissionMitigation>,
@@ -913,6 +913,23 @@ mod tests {
         assert_eq!(
             worker.test_plan.as_ref().map(|plan| plan.steps.clone()),
             Some(vec![(2, 1_000), (0, 0)])
+        );
+        // A plan of one step is one step on each worker too, so each holds it
+        // until stopped.
+        let spec = worker_specs(
+            &manager,
+            CommandLineClientOptions::default(),
+            &[(5, 1_000)],
+            &[0; 5],
+            2,
+            true,
+        )
+        .remove(1);
+        assert!(spec.holds);
+        spec.configure(&mut worker);
+        assert_eq!(
+            worker.test_plan.as_ref().map(|plan| plan.steps.clone()),
+            Some(vec![(2, 1_000)])
         );
     }
 

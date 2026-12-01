@@ -88,8 +88,8 @@ fn common_build_configuration(server: &MockServer, test_type: &TestType) -> Goos
             vec!["--throttle-requests", "5", "--test-plan", "10,1m"]
         }
         TestType::TestPlanDecrease => {
-            // Launch 10 users in 1 minute, spend 1 minute reducing to 1 user, then run
-            // until canceled.
+            // Launch 10 users in 1 second, then spend 1 minute reducing to 1 user,
+            // canceled on the way down.
             vec!["--throttle-requests", "5", "--test-plan", "10,1s;1,1m"]
         }
         TestType::TestPlanMaintain => {
