@@ -59,15 +59,18 @@ use goose::prelude::*;
 use regex::Regex;
 use std::sync::LazyLock;
 
-static FORM_BUILD_ID: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"name="form_build_id" value=['"](.*?)['"]"#).unwrap());
+// The value in double quotes or in single quotes, each read up to its own closing quote.
+static FORM_BUILD_ID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"name="form_build_id" value=(?:"([^"]*)"|'([^']*)')"#).unwrap()
+});
 
 async fn login_page(user: &mut GooseUser) -> TransactionResult {
     let goose = user.get("/user/login").await?;
     if let Ok(response) = goose.response {
         if let Ok(html) = response.text().await {
-            if let Some(form_build_id) = FORM_BUILD_ID.captures(&html) {
-                let params = [("form_build_id", &form_build_id[1])];
+            let captures = FORM_BUILD_ID.captures(&html);
+            if let Some(form_build_id) = captures.and_then(|c| c.get(1).or(c.get(2))) {
+                let params = [("form_build_id", form_build_id.as_str())];
                 let _ = user.post_form("/user/login", &params).await?.discard_body().await;
             }
         }
@@ -76,7 +79,7 @@ async fn login_page(user: &mut GooseUser) -> TransactionResult {
 }
 ```
 
-When the pattern is built from an argument, compile it once for each value: keep the regexes in a map, and build one only for a value not seen before. Pass the value through `regex::escape`, so a form name such as `user[id]` matches itself and not a character class. The lock is held only to look a regex up, and cloning a `Regex` is cheap, as clones share the compiled program:
+When the pattern is built from an argument, compile it once for each value: keep the regexes in a map, and build one only for a value not seen before. Pass the value through `regex::escape`, so a form name such as `user[id]` matches itself and not a character class. The lock is held only to look a regex up and to store a new one, never while one compiles, so a user compiling a pattern holds up no other user; two users that miss the same value at once each compile it, and the first one stored is kept. Cloning a `Regex` is cheap, as clones share the compiled program. Every value stays in the map until the process ends, so build patterns this way only from a small, fixed set of values, such as the names of a form's fields, never from a value that changes with each request, such as an ID:
 
 ```rust,ignore
 use std::collections::HashMap;
@@ -84,20 +87,20 @@ use std::sync::Mutex;
 
 fn form_value_regex(name: &str) -> Regex {
     static BY_NAME: LazyLock<Mutex<HashMap<String, Regex>>> = LazyLock::new(Default::default);
-    let mut by_name = BY_NAME.lock().unwrap();
-    if let Some(re) = by_name.get(name) {
+    if let Some(re) = BY_NAME.lock().unwrap().get(name) {
         return re.clone();
     }
-    let pattern = format!(r#"name="{}" value=['"](.*?)['"]"#, regex::escape(name));
+    // Compiled with the lock released.
+    let pattern = format!(r#"name="{}" value=(?:"([^"]*)"|'([^']*)')"#, regex::escape(name));
     let re = Regex::new(&pattern).unwrap();
-    by_name.insert(name.to_string(), re.clone());
-    re
+    let mut by_name = BY_NAME.lock().unwrap();
+    by_name.entry(name.to_string()).or_insert(re).clone()
 }
 
 fn get_form_value(html: &str, name: &str) -> Option<String> {
-    form_value_regex(name)
-        .captures(html)
-        .map(|value| value[1].to_string())
+    let captures = form_value_regex(name).captures(html)?;
+    let value = captures.get(1).or(captures.get(2))?;
+    Some(value.as_str().to_string())
 }
 ```
 
