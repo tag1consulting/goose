@@ -134,6 +134,9 @@ raw-hyper = ["hyper", "hyper/client", "hyper-util", "dep:tokio-rustls"]
 gaggle = ["dep:http-body", "dep:libc", "dep:postcard", "dep:prost", "dep:sha1", "dep:tokio-stream", "dep:tonic", "dep:tonic-prost"]
 
 [dev-dependencies]
+prost = "0.14"
+tonic = { version = "0.14", default-features = false, features = ["codegen", "router", "transport"] }
+tonic-prost = "0.14"
 httpmock = "0.8"
 serial_test = "3.2"
 # A strict CSV reader, to check every error log row has the header's columns.
@@ -202,3 +205,6 @@ test = true
 [[example]]
 name = "custom_client"
 required-features = ["cookies"]
+
+[[example]]
+name = "grpc"
