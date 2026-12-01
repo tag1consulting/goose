@@ -19,7 +19,7 @@ The Goose Book documents everything below in full. Its source for `main` is in t
 | `src/config.rs` | Every command line option (clap), `GooseDefault`, and the checks run on them at startup |
 | `src/client.rs` | The HTTP client builder each user's reqwest client is made with |
 | `src/test_plan.rs`, `src/run_shape.rs` | Test plans; every load test runs as test plan steps |
-| `src/throttle.rs` | `--throttle-requests`: a leaky bucket built on a bounded `flume` channel |
+| `src/throttle.rs` | `--throttle-requests`: GCRA, the generic cell rate algorithm, on one shared atomic arrival time |
 | `src/threshold.rs` | `--threshold` pass and fail rules |
 | `src/metrics.rs`, `src/metrics/` | Metrics, including coordinated omission mitigation |
 | `src/report.rs`, `src/report/`, `src/graph.rs` | HTML, Markdown, JSON and PDF reports and their graphs; `src/report/chrome.rs` finds or downloads Chrome for PDF |
@@ -85,8 +85,8 @@ RUSTDOCFLAGS="-D warnings" cargo rustdoc --lib --all-features --examples
 cargo nextest run --verbose --all-features
 cargo test --verbose --all-features --doc
 cargo nextest run --verbose --all-features --run-ignored all -E 'binary_id(goose::it) & test(/^pdf_chrome::/)'
-TZ="std +5" cargo nextest run --verbose --all-features -E 'test(graph) | binary_id(goose::metrics_print_unlocked)'
-TZ="std +5" cargo test --verbose --all-features --doc graph
+TZ=Asia/Kolkata cargo nextest run --verbose --all-features -E 'test(graph) | binary_id(goose::metrics_print_unlocked)'
+TZ=Asia/Kolkata cargo test --verbose --all-features --doc graph
 # Plain cargo test runs every test, in place of nextest
 cargo test --all-features
 
