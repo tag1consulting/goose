@@ -293,6 +293,12 @@ impl GooseAttack {
             }
             // Otherwise maintain the number of GooseUser threads until canceled.
             else {
+                if self.run_shape.is_none() && !self.is_gaggle_worker() {
+                    info!(
+                        "[system]: test plan complete, holding {} users until Ctrl-C; end the plan with a step to 0 users, such as 0,0s, to stop on its own",
+                        self.test_plan.steps[self.test_plan.current].0
+                    );
+                }
                 self.set_attack_phase(goose_attack_run_state, AttackPhase::Maintain);
                 Some(TestPlanStepAction::Maintaining)
             }
