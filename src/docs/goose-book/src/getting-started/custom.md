@@ -178,7 +178,7 @@ async fn main() -> Result<(), GooseError> {
 
 Goose calls the closure each time a user runs the transaction. Clone the `Arc` before the `async move` block, so the future gets its own copy and the closure keeps the original. Give the transaction a name with `set_name`; without one, it shows by its number alone, such as 1.1 on the dashboard.
 
-To run the same transaction in another scenario with different settings, build the closure again around a second `Arc` that holds them. A captured `Arc` is shared by every user and read only; per user state that changes belongs in [`GooseUser` session data](../example/session.md). The [Closure Example](../example/closure.md) builds a transaction from a closure for each of several paths.
+To run the same transaction in another scenario with different settings, build the closure again around a second `Arc` that holds them. The users running a transaction share the `Arc` it captures and can only read it; per user state that changes belongs in [`GooseUser` session data](../example/session.md). The [Closure Example](../example/closure.md) builds a transaction from a closure for each of several paths.
 
 ### Building the configuration yourself
 
