@@ -54,20 +54,23 @@ A server closes a connection that sits idle longer than its keep-alive timeout, 
 
 A `Regex` built inside a transaction function is compiled again every time the function runs, and the cache it builds up while matching is thrown away with it. Compiling costs far more than matching: in the [Umami example](../example/umami.md) it was about half of the CPU time Goose spent on each request, until each regex was compiled once. Keep each regex in a `std::sync::LazyLock` static (Rust 1.80 or later), which compiles it the first time it is used and shares it with every user, and add `regex` to your `Cargo.toml`:
 
-```rust,ignore
+```rust,no_run
 use goose::prelude::*;
 use regex::Regex;
 use std::sync::LazyLock;
 
-static FORM_BUILD_ID: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"name="form_build_id" value=['"](.*?)['"]"#).unwrap());
+// The value in double quotes or in single quotes, each read up to its own closing quote.
+static FORM_BUILD_ID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"name="form_build_id" value=(?:"([^"]*)"|'([^']*)')"#).unwrap()
+});
 
 async fn login_page(user: &mut GooseUser) -> TransactionResult {
     let goose = user.get("/user/login").await?;
     if let Ok(response) = goose.response {
         if let Ok(html) = response.text().await {
-            if let Some(form_build_id) = FORM_BUILD_ID.captures(&html) {
-                let params = [("form_build_id", &form_build_id[1])];
+            let captures = FORM_BUILD_ID.captures(&html);
+            if let Some(form_build_id) = captures.and_then(|c| c.get(1).or(c.get(2))) {
+                let params = [("form_build_id", form_build_id.as_str())];
                 let _ = user.post_form("/user/login", &params).await?.discard_body().await;
             }
         }
@@ -76,29 +79,40 @@ async fn login_page(user: &mut GooseUser) -> TransactionResult {
 }
 ```
 
-When the pattern is built from an argument, compile it once for each value: keep the regexes in a map, and build one only for a value not seen before. Pass the value through `regex::escape`, so a form name such as `user[id]` matches itself and not a character class. The lock is held only to look a regex up, and cloning a `Regex` is cheap, as clones share the compiled program:
+When the pattern is built from an argument, keep a regex for each value in a map. Pass the value through `regex::escape`, so a form name such as `user[id]` matches itself and not a character class. Cloning a `Regex` is cheap, as clones share the compiled program. Every value stays in the map until the process ends, so build patterns this way only from a small, fixed set of values, such as the names of a form's fields:
 
-```rust,ignore
+```rust
+# use regex::Regex;
 use std::collections::HashMap;
 use std::sync::Mutex;
+# use std::sync::LazyLock;
+
+static BY_NAME: LazyLock<Mutex<HashMap<String, Regex>>> = LazyLock::new(Default::default);
 
 fn form_value_regex(name: &str) -> Regex {
-    static BY_NAME: LazyLock<Mutex<HashMap<String, Regex>>> = LazyLock::new(Default::default);
     let mut by_name = BY_NAME.lock().unwrap();
     if let Some(re) = by_name.get(name) {
         return re.clone();
     }
-    let pattern = format!(r#"name="{}" value=['"](.*?)['"]"#, regex::escape(name));
+    let pattern = format!(r#"name="{}" value=(?:"([^"]*)"|'([^']*)')"#, regex::escape(name));
     let re = Regex::new(&pattern).unwrap();
     by_name.insert(name.to_string(), re.clone());
     re
 }
 
 fn get_form_value(html: &str, name: &str) -> Option<String> {
-    form_value_regex(name)
-        .captures(html)
-        .map(|value| value[1].to_string())
+    let captures = form_value_regex(name).captures(html)?;
+    let value = captures.get(1).or(captures.get(2))?;
+    Some(value.as_str().to_string())
 }
+# assert_eq!(get_form_value(r#"name="a" value="1""#, "a").as_deref(), Some("1"));
+# assert_eq!(get_form_value(r#"name="a" value='1'"#, "a").as_deref(), Some("1"));
+# assert_eq!(get_form_value(r#"name="a" value="a'b""#, "a").as_deref(), Some("a'b"));
+# assert_eq!(get_form_value(r#"name="a" value="""#, "a").as_deref(), Some(""));
+# assert_eq!(get_form_value(r#"name="user[id]" value="1""#, "user[id]").as_deref(), Some("1"));
+# form_value_regex("b");
+# *BY_NAME.lock().unwrap().get_mut("b").unwrap() = Regex::new("stored").unwrap();
+# assert_eq!(form_value_regex("b").as_str(), "stored");
 ```
 
 When a test only ever asks for a few fixed values, a `LazyLock` static for each, as the Umami example's `get_form_value` keeps for `form_build_id` and `form_token`, does the same without a lock.

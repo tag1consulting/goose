@@ -80,7 +80,7 @@ To add command line arguments of your own, parse the command line yourself and g
 
 `GooseConfiguration` derives `clap::Args`, so a load test can flatten it into a `clap::Parser` of its own and add its options beside Goose's. Every Goose option keeps working, `-h` and `--help` list both, and an option neither knows is still an error. The command line is parsed with your parser's settings, not Goose's, so an option given twice, such as `--host a --host b`, is refused where Goose keeps the last, and a negative number such as `--users -1` gets no tip. Add `clap` to your `Cargo.toml` with its `derive` feature, such as `clap = { version = "4.5", features = ["derive"] }`:
 
-```rust
+```rust,no_run
 use clap::Parser;
 use goose::config::GooseConfiguration;
 use goose::prelude::*;
@@ -126,13 +126,69 @@ cargo run -- --host http://localhost:8080 --product-id 42
 
 Your options must not reuse the names or short letters Goose's take; `--help` lists them.
 
+### Using an option in a transaction
+
+`transaction!(loadtest_index)` is shorthand for `Transaction::new` over a plain function, and a plain function can't capture anything. To use `--product-id` in a transaction, build the transaction with `Transaction::new` and a closure that captures your settings in an `Arc`; a load test then needs no global, such as a `OnceLock`, and no `set_on_start` transaction to copy them into each user.
+
+```rust,no_run
+use clap::Parser;
+use goose::config::GooseConfiguration;
+use goose::prelude::*;
+use std::sync::Arc;
+
+/// Every Goose option, plus the load test's own.
+#[derive(Parser)]
+struct Options {
+    #[command(flatten)]
+    goose: GooseConfiguration,
+
+    /// The ID of the product the load test buys.
+    #[arg(long, default_value_t = 1)]
+    product_id: u32,
+}
+
+#[tokio::main]
+async fn main() -> Result<(), GooseError> {
+    let options = Arc::new(Options::parse());
+    // Goose's options, copied out of the Arc.
+    let config = options.goose.clone();
+
+    // Rust can't infer this closure's type without the annotation.
+    let product: TransactionFunction = Arc::new(move |user| {
+        let options = Arc::clone(&options);
+        Box::pin(async move {
+            let path = format!("/product/{}", options.product_id);
+            user.get(&path).await?.discard_body().await?;
+
+            Ok(())
+        })
+    });
+
+    GooseAttack::initialize_with_config(config)?
+        .register_scenario(
+            scenario!("User")
+                .register_transaction(Transaction::new(product).set_name("product")),
+        )
+        .execute()
+        .await?;
+
+    Ok(())
+}
+```
+
+Goose calls the closure each time a user runs the transaction. Clone the `Arc` before the `async move` block, so the future gets its own copy and the closure keeps the original. If the connection or the body read fails, the `?` after `discard_body` fails the transaction and skips the rest of the closure. Give the transaction a name with `set_name`; without one, it shows by its number alone, such as 1.1 on the dashboard.
+
+The closure uses any other setting the same way: an `if` to skip a request, `tokio::time::sleep` for a configured pause between two requests, or `format!` to add a query parameter, percent encoding any value that is not URL safe. A pause counts toward the transaction's time.
+
+To run the same transaction in another scenario with different settings, build the closure again around a second `Arc` that holds them. The users running a transaction share the `Arc` it captures and can only read it; per user state that changes belongs in [`GooseUser` session data](../example/session.md). The [Closure Example](../example/closure.md) builds a transaction from a closure for each of several paths.
+
 ### Building the configuration yourself
 
 You can also build a `GooseConfiguration` without reading the command line: `GooseConfiguration::default()` leaves every option unset, and `GooseConfiguration::parse_args_default(&["--host", "http://localhost:8080"])` parses a list of Goose options, leaving every option you do not pass unset, and returns a `Result`. Given `-h` or `--help`, it prints nothing and returns `GooseError::InvalidOption`, with the flag as `option` and the detail `help was requested`. `GooseConfiguration` also implements `clap::Parser`, so `GooseConfiguration::try_parse_from(["loadtest", "--host", "http://localhost:8080"])` parses the same options, with the program name first. Each option that takes a value is an `Option`, `None` when it is not set, so a value is set with `Some`. Goose then applies any `GooseDefault` and its own defaults to every option left unset, as it does for the command line.
 
 Options you do not set this way are not read from the command line. In particular, a host is required, from the configuration, `GooseDefault::Host` or `Scenario::set_host`:
 
-```rust
+```rust,no_run
 use goose::config::GooseConfiguration;
 use goose::prelude::*;
 

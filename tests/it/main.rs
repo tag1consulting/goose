@@ -92,6 +92,7 @@ pub fn own_process(module: &str, test: &str) -> bool {
 
 mod atomic_counters;
 mod baseline;
+mod before_send_hook;
 mod builder;
 #[cfg(unix)]
 mod cancel;

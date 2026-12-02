@@ -21,7 +21,7 @@ Keep any request that needs one of these on reqwest:
 - **Proxies.** A raw request connects directly, ignoring `HTTP_PROXY`, `HTTPS_PROXY` and any proxy on the client.
 - **Decompression.** A raw request never decompresses a response. It sends no `Accept-Encoding`, so most servers answer uncompressed, but a server may compress anyway, and a request may set that header itself: either way, the test reads the compressed bytes.
 - **HTTP/2.** A raw request is always HTTP/1.1. One whose `RequestBuilder` sets another version is refused with `TransactionError::Custom`.
-- **Other client builder settings.** Default headers, a referer, a local address, DNS overrides and client certificates do not reach raw requests. A raw request takes only the user agent, timeout and `--accept-invalid-certs` from the user's client.
+- **Other client builder settings.** Default headers, a referer, a local address, DNS overrides and client certificates do not reach raw requests. A raw request takes only the user agent, timeout and `--accept-invalid-certs` from the user's client. The [before send hook](../getting-started/creating.md#changing-every-requests-headers) does run on raw requests.
 
 Errors differ in one way. A raw request that gets no response at all (the connection can't be opened, the TLS handshake fails, the connection fails, or the timeout passes) is recorded as a failed request, as on reqwest, but then returns `TransactionError::RequestFailed` instead of a `GooseResponse` holding the error. So `user.raw_get(path).await?` fails the transaction. To go on instead, match the error:
 

@@ -12,7 +12,7 @@ The latency image shows the left part of the dashboard's Response times by secon
 
 ## Load testing other protocols
 
-Some services communicate over raw TCP, UDP, WebSocket, gRPC, or other protocols rather than HTTP. Before 0.19, the only way to record metrics for these operations was to construct fake HTTP `GooseRequest` objects, which produced misleading results (spurious 404 errors). With `record_custom_request`, you time the operation yourself and hand the result to Goose.
+Some services communicate over raw TCP, UDP, WebSocket, [gRPC](grpc.md), or other protocols rather than HTTP. Before 0.19, the only way to record metrics for these operations was to construct fake HTTP `GooseRequest` objects, which produced misleading results (spurious 404 errors). With `record_custom_request`, you time the operation yourself and hand the result to Goose.
 
 ## The API
 
