@@ -1373,25 +1373,28 @@ impl GooseAttack {
     /// each request.
     ///
     /// # Example
-    /// A login transaction stores a token, and the hook adds it to every later
-    /// request to the load test's own origin. A transaction that stores a new token
-    /// changes what the next request carries.
-    /// ```rust
+    /// A login transaction stores a token and the origin it came from, and the
+    /// hook adds the token to every later request to that origin. A transaction
+    /// that stores a new token changes what the next request carries.
+    /// ```rust,no_run
     /// use goose::prelude::*;
     ///
     /// #[derive(Clone)]
-    /// struct Token(String);
+    /// struct Token {
+    ///     bearer: String,
+    ///     origin: String,
+    /// }
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), GooseError> {
     ///     GooseAttack::initialize()?
     ///         .set_before_send_hook(|headers, _method, url, user| {
-    ///             if url.origin() != user.base_url.origin() {
-    ///                 return;
-    ///             }
-    ///             if let Some(Token(token)) = user.get_session_data::<Token>() {
+    ///             if let Some(token) = user.get_session_data::<Token>() {
+    ///                 if url.origin().ascii_serialization() != token.origin {
+    ///                     return;
+    ///                 }
     ///                 // A token that is not a valid header value is skipped.
-    ///                 if let Ok(value) = format!("Bearer {token}").parse() {
+    ///                 if let Ok(value) = token.bearer.parse() {
     ///                     headers.insert("authorization", value);
     ///                 }
     ///             }
@@ -1400,18 +1403,28 @@ impl GooseAttack {
     ///             scenario!("Api")
     ///                 .register_transaction(transaction!(login).set_on_start())
     ///                 .register_transaction(transaction!(orders)),
-    ///         );
+    ///         )
+    ///         .execute()
+    ///         .await?;
     ///
     ///     Ok(())
     /// }
     ///
     /// async fn login(user: &mut GooseUser) -> TransactionResult {
+    ///     // Taken before the request: a redirect followed with --sticky-follow
+    ///     // changes the user's base URL.
+    ///     let origin = user.base_url.origin().ascii_serialization();
     ///     let params = [("username", "test_user"), ("password", "secret")];
-    ///     if let Ok(response) = user.post_form("/login", &params).await?.response {
-    ///         if let Ok(token) = response.text().await {
-    ///             user.set_session_data(Token(token));
-    ///         }
-    ///     }
+    ///     // An error status fails the transaction and stores no token.
+    ///     let token = user
+    ///         .post_form("/login", &params)
+    ///         .await?
+    ///         .response?
+    ///         .error_for_status()?
+    ///         .text()
+    ///         .await?;
+    ///     let bearer = format!("Bearer {}", token.trim());
+    ///     user.set_session_data(Token { bearer, origin });
     ///     Ok(())
     /// }
     ///

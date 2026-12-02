@@ -1,7 +1,10 @@
 //! `GooseAttack::set_before_send_hook`: a hook that changes every request's
 //! headers just before it is sent.
 
-use httpmock::{Method::GET, MockServer};
+use httpmock::{
+    Method::{GET, POST},
+    MockServer,
+};
 
 use crate::common;
 
@@ -385,4 +388,193 @@ async fn the_request_log_never_shows_the_hook_headers() {
         assert!(!line.contains("hook-marker"), "{}", line);
         assert!(!line.contains("x-hook-secret"), "{}", line);
     }
+}
+
+/// The `Authorization` value for the last token, and the origin it was fetched
+/// from, as the Book's token example stores them.
+#[derive(Clone)]
+struct OriginToken {
+    bearer: String,
+    origin: String,
+}
+
+/// The Book's token example's hook: the token goes only to the origin it was
+/// fetched from.
+fn add_origin_token(
+    headers: &mut http::HeaderMap,
+    _method: &http::Method,
+    url: &url::Url,
+    user: &GooseUser,
+) {
+    if let Some(token) = user.get_session_data::<OriginToken>() {
+        if url.origin().ascii_serialization() != token.origin {
+            return;
+        }
+        if let Ok(value) = token.bearer.parse() {
+            headers.insert("authorization", value);
+        }
+    }
+}
+
+/// The Book's token example's `fetch_token`: an error status fails the
+/// transaction and keeps the old token.
+async fn fetch_token(
+    user: &mut GooseUser,
+    path: &str,
+    params: &[(&str, &str)],
+) -> TransactionResult {
+    let origin = user.base_url.origin().ascii_serialization();
+    let token = user
+        .post_form(path, params)
+        .await?
+        .response?
+        .error_for_status()?
+        .text()
+        .await?;
+    let bearer = format!("Bearer {}", token.trim());
+    user.set_session_data(OriginToken { bearer, origin });
+    Ok(())
+}
+
+async fn login(user: &mut GooseUser) -> TransactionResult {
+    fetch_token(user, "/login", &[("username", "test_user")]).await
+}
+
+async fn refresh(user: &mut GooseUser) -> TransactionResult {
+    fetch_token(user, "/token/refresh", &[]).await
+}
+
+async fn list_orders(user: &mut GooseUser) -> TransactionResult {
+    let _ = user.get("/api/orders").await?.discard_body().await;
+    Ok(())
+}
+
+/// A refresh that gets an error status fails, and the next request carries the
+/// token the login stored, not the error's body.
+#[tokio::test]
+async fn a_failed_refresh_keeps_the_old_token() {
+    let server = MockServer::start();
+    let login_mock = server.mock(|when, then| {
+        when.method(POST).path("/login");
+        then.status(200).body("tok-1\n");
+    });
+    let refresh_mock = server.mock(|when, then| {
+        when.method(POST).path("/token/refresh");
+        then.status(503).body("Unavailable");
+    });
+    let orders = server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/orders")
+            .header("authorization", "Bearer tok-1");
+        then.status(200);
+    });
+
+    let scenario = scenario!("Api")
+        .register_transaction(transaction!(login).set_on_start())
+        .register_transaction(transaction!(list_orders))
+        .register_transaction(transaction!(refresh));
+    let metrics = common::build_load_test(
+        configuration(&server.base_url(), "1", "2"),
+        vec![scenario],
+        None,
+        None,
+    )
+    .set_before_send_hook(add_origin_token)
+    .execute()
+    .await
+    .unwrap();
+
+    login_mock.assert_calls(1);
+    refresh_mock.assert_calls(2);
+    orders.assert_calls(2);
+    let transactions = &metrics.transactions[0];
+    assert_eq!(transactions[1].success_count, 2);
+    assert_eq!(transactions[1].fail_count, 0);
+    assert_eq!(transactions[2].success_count, 0);
+    assert_eq!(transactions[2].fail_count, 2);
+}
+
+/// The Book's API key example's hook: the key goes only to `api_origin`.
+fn api_key_hook(
+    api_origin: String,
+) -> impl Fn(&mut http::HeaderMap, &http::Method, &url::Url, &GooseUser) + Send + Sync + 'static {
+    move |headers, _method, url, _user| {
+        if url.origin().ascii_serialization() != api_origin.trim_end_matches('/') {
+            return;
+        }
+        if let Ok(value) = "ApiKey key-1".parse() {
+            headers.insert("authorization", value);
+        }
+    }
+}
+
+/// Runs a login and then `/api/orders` twice with `--sticky-follow`, where the
+/// first `/api/orders` redirects to another origin, so the user's base URL moves
+/// there. `make_hook` is given the target's origin. Returns the calls to the
+/// other origin with and without an `Authorization` header.
+async fn sticky_redirect_calls<F, H>(make_hook: F) -> (usize, usize)
+where
+    F: FnOnce(String) -> H,
+    H: Fn(&mut http::HeaderMap, &http::Method, &url::Url, &GooseUser) + Send + Sync + 'static,
+{
+    let target = MockServer::start();
+    let other = MockServer::start();
+    target.mock(|when, then| {
+        when.method(POST).path("/login");
+        then.status(200).body("tok-1");
+    });
+    let redirect = target.mock(|when, then| {
+        when.method(GET).path("/api/orders");
+        then.status(302)
+            .header("location", other.url("/api/orders").as_str());
+    });
+    let with_credential = other.mock(|when, then| {
+        when.method(GET)
+            .path("/api/orders")
+            .header_exists("authorization");
+        then.status(200);
+    });
+    let without_credential = other.mock(|when, then| {
+        when.method(GET)
+            .path("/api/orders")
+            .header_missing("authorization");
+        then.status(200);
+    });
+
+    let scenario = scenario!("Api")
+        .register_transaction(transaction!(login).set_on_start())
+        .register_transaction(transaction!(list_orders));
+    common::build_load_test(
+        configuration_with(&target.base_url(), "1", "2", &["--sticky-follow"]),
+        vec![scenario],
+        None,
+        None,
+    )
+    .set_before_send_hook(make_hook(target.base_url()))
+    .execute()
+    .await
+    .unwrap();
+
+    // The redirect is followed once; the second request goes to the other
+    // origin directly.
+    redirect.assert_calls(1);
+    (with_credential.calls(), without_credential.calls())
+}
+
+/// After a redirect followed with `--sticky-follow` moves the user to another
+/// origin, the token example's hook sends that origin no token.
+#[tokio::test]
+async fn a_sticky_redirect_takes_no_token_to_another_origin() {
+    let (with, without) = sticky_redirect_calls(|_| add_origin_token).await;
+    assert_eq!(with, 0);
+    assert_eq!(without, 2);
+}
+
+/// After a redirect followed with `--sticky-follow` moves the user to another
+/// origin, the API key example's hook sends that origin no key.
+#[tokio::test]
+async fn a_sticky_redirect_takes_no_api_key_to_another_origin() {
+    let (with, without) = sticky_redirect_calls(api_key_hook).await;
+    assert_eq!(with, 0);
+    assert_eq!(without, 2);
 }
