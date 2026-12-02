@@ -66,6 +66,11 @@ mod throttle;
 mod user;
 pub mod util;
 
+// Runs the code on the Book's Tips page under `cargo test --doc`.
+#[cfg(doctest)]
+#[doc = include_str!("docs/goose-book/src/getting-started/tips.md")]
+struct BookTips;
+
 use lazy_static::lazy_static;
 use rand::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};

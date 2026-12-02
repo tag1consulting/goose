@@ -1,7 +1,7 @@
 # Changelog
 
 ## 0.20.0-dev
- - [#868](https://github.com/tag1consulting/goose/pull/868) the Goose Book's Compile regular expressions once tip reads a form value in double or single quotes up to its own closing quote, where `value="a'b"` gave `a`; its per argument regex cache compiles with the lock released, so a user compiling a new pattern no longer holds up every other lookup, and the tip says the cache keeps every value until the process ends, so it suits a small fixed set of values such as form field names
+ - [#868](https://github.com/tag1consulting/goose/pull/868) the Book's regex tip reads a quoted form value whole, where `value="a'b"` gave `a`, and its examples run as doc tests
  - [#871](https://github.com/tag1consulting/goose/pull/871) add a gRPC example that records unary and client streaming status codes and times an upload from its last chunk to the response (closes #9)
  - [#869](https://github.com/tag1consulting/goose/pull/869) a test plan step of 0 seconds that keeps its users, such as the `10,0s` in `10,1m;10,0s;0,30s`, is over at once, where the plan never reached its ramp down as `util::ms_timer_expired` treats 0 ms as never expired. A plan whose last step has users still holds them until Ctrl-C, and now says so once when it gets there, naming a step to 0 users such as `0,0s` to stop on its own
  - [#857](https://github.com/tag1consulting/goose/pull/857) the Goose Book's Tips page has a new section, Compile regular expressions once: a `Regex` built inside a transaction is compiled again on every call, which on the Umami example was about half of Goose's CPU per request; it shows a `LazyLock` static, and, when the pattern is built from an argument, one regex per value kept in a map, with the value passed through `regex::escape`
