@@ -159,4 +159,197 @@ Here `checkout_flow` stands for a transaction function of your own that makes se
 
 **Use when:** a transaction is a multistep flow, such as a login or a checkout, and you want its requests counted together under one name.
 
+## Changing Every Request's Headers
+
+`GooseAttack::set_before_send_hook` registers one closure that runs on every request just before it is sent. It is given the request's headers to change, its method and URL, and the user sending it, so it reaches requests from transactions you did not write, and can add a header that depends on the URL, on the request or on the user's state. For a fixed header sent to one host, set reqwest's `default_headers` with `GooseUser::set_client_builder`, as the [Basic Auth example](../example/basic-auth.md) does; for a header on one request, call `.header()` on its request builder.
+
+### An API key for the target only
+
+Transactions from a shared crate, such as goose-eggs, send requests you cannot edit, and some of them may call other hosts. `default_headers` sends a key to every host a transaction calls; the hook sees the URL, so it adds the key only on the origin the key belongs to, given in `API_ORIGIN`:
+
+```rust,ignore
+use goose::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result<(), GooseError> {
+    // The key, and the one origin it belongs to, such as https://api.example.com.
+    let api_key = std::env::var("API_KEY").expect("set API_KEY");
+    let api_origin = std::env::var("API_ORIGIN").expect("set API_ORIGIN");
+
+    GooseAttack::initialize()?
+        .set_before_send_hook(move |headers, _method, url, _user| {
+            // Compared with a fixed origin, not the user's base URL, which a
+            // redirect followed with --sticky-follow changes.
+            if url.origin().ascii_serialization() != api_origin.trim_end_matches('/') {
+                return;
+            }
+            // A value that is not a valid header is skipped, not unwrapped.
+            if let Ok(value) = format!("ApiKey {api_key}").parse() {
+                headers.insert("authorization", value);
+            }
+        })
+        .register_scenario(
+            scenario!("Browse")
+                // A transaction from another crate, registered here, gets the key too.
+                .register_transaction(transaction!(index)),
+        )
+        .execute()
+        .await?;
+
+    Ok(())
+}
+
+async fn index(user: &mut GooseUser) -> TransactionResult {
+    let _ = user.get("/").await?.discard_body().await;
+    Ok(())
+}
+```
+
+Every request to `API_ORIGIN` carries the key, and a request to any other host, port or scheme carries none.
+
+### A trace header on each request
+
+To find in the server's APM the Goose user that sent a slow request, each request needs a trace id of its own. Default headers are fixed per client, so they cannot give one; the hook builds a W3C `traceparent` from the user's index and a counter:
+
+```rust,ignore
+use goose::prelude::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[tokio::main]
+async fn main() -> Result<(), GooseError> {
+    // The start time in nanoseconds and the process id tell runs apart, even
+    // two started in the same second.
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos() as u32)
+        .unwrap_or(0);
+    let run = nanos ^ std::process::id();
+    let counter = AtomicU64::new(1);
+
+    GooseAttack::initialize()?
+        .set_before_send_hook(move |headers, _method, _url, user| {
+            let n = counter.fetch_add(1, Ordering::Relaxed);
+            // Trace id: run, then user index, then request counter; never 0.
+            let trace_id =
+                (run as u128) << 96 | (user.weighted_users_index as u128) << 64 | n as u128;
+            let traceparent = format!("00-{trace_id:032x}-{n:016x}-01");
+            if let Ok(value) = traceparent.parse() {
+                headers.insert("traceparent", value);
+            }
+        })
+        .register_scenario(scenario!("Browse").register_transaction(transaction!(index)))
+        .execute()
+        .await?;
+
+    Ok(())
+}
+
+async fn index(user: &mut GooseUser) -> TransactionResult {
+    let _ = user.get("/").await?.discard_body().await;
+    Ok(())
+}
+```
+
+Each request carries a header such as `00-9c41e07a00000003000000000000002a-000000000000002a-01`: the first 8 digits of the trace id stand for the run, digits 9 to 16 are the user's `weighted_users_index`, here 3, and the last 16 count the requests.
+
+### A token that changes during the run
+
+A login transaction gets a token, and a refresh transaction later replaces it. With `default_headers` the token is fixed when the client is built; the hook reads the user's current token with `get_session_data` on each request, and sends it only to the origin it was fetched from:
+
+```rust,ignore
+use goose::prelude::*;
+
+/// The `Authorization` value for the last token, and the origin it was fetched from.
+#[derive(Clone)]
+struct Token {
+    bearer: String,
+    origin: String,
+}
+
+#[tokio::main]
+async fn main() -> Result<(), GooseError> {
+    GooseAttack::initialize()?
+        .set_before_send_hook(|headers, _method, url, user| {
+            if let Some(token) = user.get_session_data::<Token>() {
+                if url.origin().ascii_serialization() != token.origin {
+                    return;
+                }
+                // A token that is not a valid header value is skipped, not unwrapped.
+                if let Ok(value) = token.bearer.parse() {
+                    headers.insert("authorization", value);
+                }
+            }
+        })
+        .register_scenario(
+            scenario!("Api")
+                .register_transaction(transaction!(login).set_on_start())
+                .register_transaction(transaction!(list_orders))
+                .register_transaction(transaction!(refresh)),
+        )
+        .execute()
+        .await?;
+
+    Ok(())
+}
+
+/// Posts `params` to `path` and stores the token in the response body.
+async fn fetch_token(
+    user: &mut GooseUser,
+    path: &str,
+    params: &[(&str, &str)],
+) -> TransactionResult {
+    // Taken before the request: a redirect followed with --sticky-follow
+    // changes the user's base URL.
+    let origin = user.base_url.origin().ascii_serialization();
+    // An error status fails the transaction and keeps the old token.
+    let token = user
+        .post_form(path, params)
+        .await?
+        .response?
+        .error_for_status()?
+        .text()
+        .await?;
+    let bearer = format!("Bearer {}", token.trim());
+    user.set_session_data(Token { bearer, origin });
+    Ok(())
+}
+
+async fn login(user: &mut GooseUser) -> TransactionResult {
+    fetch_token(
+        user,
+        "/login",
+        &[("username", "test_user"), ("password", "secret")],
+    )
+    .await
+}
+
+/// Sent with the token the hook adds.
+async fn list_orders(user: &mut GooseUser) -> TransactionResult {
+    let _ = user.get("/api/orders").await?.discard_body().await;
+    Ok(())
+}
+
+/// Swaps the token for a new one; the next request carries the new one.
+async fn refresh(user: &mut GooseUser) -> TransactionResult {
+    fetch_token(user, "/token/refresh", &[]).await
+}
+```
+
+After the login, each request to the origin the token came from carries `Authorization: Bearer` with the user's current token, and the first one after a refresh carries the new one. A refresh that gets an error status fails, and the old token stays.
+
+### Signing and raw hyper requests
+
+The hook sees the method, URL and headers but never the body. So it can sign those: for example an HMAC over the method, the path and a timestamp header it also sets. A signature over the body, such as the payload hash of AWS SigV4, has to be computed in the transaction.
+
+The hook also runs on [raw hyper](../config/raw-hyper.md) requests (`raw_get`, `raw_post` and `.raw(true)` on a request builder). They take no client default headers, so the hook is how to add a header to all of them.
+
+### When the hook runs
+
+The hook runs on every request, those of `test_start` and `test_stop` too. It runs inside the request's timed window, so its cost counts in the response time: keep it quick and never block in it. A request sent again after the server closed the connection, and a redirect the client follows, carry the headers the hook set, without running it again. Registering a second hook replaces the first. The request log shows the headers as they were before the hook ran.
+
+Take care where a credential goes. Check the URL's origin (`url.origin()`), as the examples do, not only its host: a check of the host alone sends the credential over plain HTTP, or to another port, too. Compare it with an origin fixed when the credential was set, not with `user.base_url`, which a redirect followed with `--sticky-follow` moves to another origin. A redirect to another origin keeps custom headers the hook set: of the credential headers, reqwest removes only `Authorization`, `Cookie`, `Cookie2`, `Proxy-Authorization` and `WWW-Authenticate`, so a custom header such as `x-api-key` goes on to the new host. Put a credential in `Authorization` where the server allows it, as the examples do. Raw hyper requests follow no redirects.
+
+A hook cannot retry a request. A load test should record each attempt as a request of its own, so its failures and response times show in the metrics: to retry, loop in the transaction, checking each response and sending the request again.
+
 [Running A Load Test](running.md) runs the load test; to watch a run live in your browser, add `--dashboard` (see [Live Dashboard](../controller/dashboard.md)).
