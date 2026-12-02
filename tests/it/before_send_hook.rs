@@ -14,7 +14,17 @@ struct Token(String);
 
 /// Each user runs its scenario `iterations` times, all users started at once.
 fn configuration(host: &str, users: &str, iterations: &str) -> GooseConfiguration {
-    GooseConfiguration::parse_args_default(&[
+    configuration_with(host, users, iterations, &[])
+}
+
+/// [`configuration`], with the options `extra` as well.
+fn configuration_with(
+    host: &str,
+    users: &str,
+    iterations: &str,
+    extra: &[&str],
+) -> GooseConfiguration {
+    let mut args = vec![
         "--host",
         host,
         "--users",
@@ -27,8 +37,9 @@ fn configuration(host: &str, users: &str, iterations: &str) -> GooseConfiguratio
         "disabled",
         "--quiet",
         "--no-telnet",
-    ])
-    .unwrap()
+    ];
+    args.extend_from_slice(extra);
+    GooseConfiguration::parse_args_default(&args).unwrap()
 }
 
 /// Adds `x-hook: METHOD PATH`, from the method and URL the hook is given.
@@ -307,71 +318,71 @@ async fn the_hook_runs_once_on_a_raw_request() {
     assert_eq!(failed, 0);
 }
 
-/// Two raw GETs on a server that answers a connection's first request and
-/// closes on its second: the second is sent again on a new connection, with
-/// the hook's header, and the hook runs once per request.
-#[cfg(feature = "raw-hyper")]
+/// A GET with a header of its own, then with `raw-hyper` the same GET sent raw.
+async fn get_with_own_header(user: &mut GooseUser) -> TransactionResult {
+    let builder = user
+        .get_request_builder(&GooseMethod::Get, "/")?
+        .header("x-own", "visible");
+    let request = GooseRequest::builder().set_request_builder(builder).build();
+    let _ = user.request(request).await?.discard_body().await;
+    #[cfg(feature = "raw-hyper")]
+    {
+        let builder = user
+            .get_request_builder(&GooseMethod::Get, "/raw")?
+            .header("x-own", "visible");
+        let request = GooseRequest::builder()
+            .set_request_builder(builder)
+            .raw(true)
+            .build();
+        let _ = user.request(request).await?.discard_body().await;
+    }
+    Ok(())
+}
+
+/// The request log shows each request's headers as they were before the hook ran:
+/// the header the hook adds reaches the server but never the log, so a credential
+/// the hook adds is not written to disk. With `raw-hyper`, raw requests too.
 #[tokio::test]
-async fn a_raw_resend_carries_the_hook_header_without_running_it_again() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let host = format!("http://{}", listener.local_addr().unwrap());
-    let heads = Arc::new(Mutex::new(Vec::<String>::new()));
-    let seen = heads.clone();
-    tokio::spawn(async move {
-        loop {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let seen = seen.clone();
-            tokio::spawn(async move {
-                let (mut request, mut buffer, mut answered) = (Vec::new(), [0u8; 4096], false);
-                loop {
-                    match socket.read(&mut buffer).await {
-                        Ok(0) | Err(_) => return,
-                        Ok(read) => request.extend_from_slice(&buffer[..read]),
-                    }
-                    if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let head: Vec<u8> = request.drain(..end + 4).collect();
-                        seen.lock()
-                            .unwrap()
-                            .push(String::from_utf8_lossy(&head).to_lowercase());
-                        if answered {
-                            // Closes the kept alive connection unanswered.
-                            return;
-                        }
-                        answered = true;
-                        let response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
-                        if socket.write_all(response.as_bytes()).await.is_err() {
-                            return;
-                        }
-                    }
-                }
-            });
-        }
+async fn the_request_log_never_shows_the_hook_headers() {
+    let server = MockServer::start();
+    let with_both = server.mock(|when, then| {
+        when.method(GET)
+            .header("x-own", "visible")
+            .header("x-hook-secret", "hook-marker");
+        then.status(200);
     });
+    let log = std::env::temp_dir().join(format!(
+        "goose-before-send-hook-request-log-{}.json",
+        std::process::id()
+    ));
+    let log_path = log.to_str().unwrap();
+    let requests = if cfg!(feature = "raw-hyper") { 2 } else { 1 };
 
-    let calls = Arc::new(AtomicUsize::new(0));
-    let hook_calls = calls.clone();
-    let scenario = scenario!("Hook").register_transaction(transaction!(raw_get_index));
-    let metrics =
-        common::build_load_test(configuration(&host, "1", "2"), vec![scenario], None, None)
-            .set_before_send_hook(move |headers, method, url, user| {
-                hook_calls.fetch_add(1, Ordering::SeqCst);
-                add_x_hook(headers, method, url, user);
-            })
-            .execute()
-            .await
-            .unwrap();
+    let scenario = scenario!("Hook").register_transaction(transaction!(get_with_own_header));
+    let configuration = configuration_with(
+        &server.base_url(),
+        "1",
+        "1",
+        &["--request-log", log_path, "--request-format", "json"],
+    );
+    let metrics = common::build_load_test(configuration, vec![scenario], None, None)
+        .set_before_send_hook(|headers, _method, _url, _user| {
+            headers.insert("x-hook-secret", "hook-marker".parse().unwrap());
+        })
+        .execute()
+        .await
+        .unwrap();
+    let written = std::fs::read_to_string(&log).unwrap();
+    let _ = std::fs::remove_file(&log);
 
+    with_both.assert_calls(requests);
     let failed: usize = metrics.requests.values().map(|r| r.fail_count).sum();
     assert_eq!(failed, 0);
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
-    // The first GET, the second, and the second sent again.
-    let heads = heads.lock().unwrap().clone();
-    assert_eq!(heads.len(), 3, "{:?}", heads);
-    for head in heads {
-        assert!(head.contains("\r\nx-hook: get /\r\n"), "{}", head);
+    let lines: Vec<&str> = written.lines().collect();
+    assert_eq!(lines.len(), requests, "{}", written);
+    for line in lines {
+        assert!(line.contains(r#"(\"x-own\", \"visible\")"#), "{}", line);
+        assert!(!line.contains("hook-marker"), "{}", line);
+        assert!(!line.contains("x-hook-secret"), "{}", line);
     }
 }

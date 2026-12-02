@@ -1357,12 +1357,13 @@ impl GooseAttack {
     /// URL the transaction requested. The request log shows the headers as they
     /// were before the hook ran.
     ///
-    /// A transaction can request an absolute URL on another host, so check the
-    /// URL's host before adding a credential. A redirect to another origin keeps
-    /// every header the hook set but `Authorization`, `Cookie`, `Cookie2`,
-    /// `Proxy-Authorization` and `WWW-Authenticate`, which reqwest removes, so put
-    /// a credential in `Authorization` where the server allows it. Raw hyper
-    /// requests follow no redirects.
+    /// A transaction can request an absolute URL on another host, port or scheme,
+    /// so check the URL's origin ([`url::Url::origin`]), not only its host, before
+    /// adding a credential. A redirect to another origin keeps custom headers the
+    /// hook set, such as `x-api-key`: of the credential headers, reqwest removes
+    /// only `Authorization`, `Cookie`, `Cookie2`, `Proxy-Authorization` and
+    /// `WWW-Authenticate`. So put a credential in `Authorization` where the server
+    /// allows it. Raw hyper requests follow no redirects.
     ///
     /// Calling this again replaces the earlier hook.
     ///

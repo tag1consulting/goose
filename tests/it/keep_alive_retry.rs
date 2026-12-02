@@ -286,3 +286,42 @@ async fn get_sent_again_carries_the_hook_headers() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(recorded(&metrics, "GET /"), (0, 1));
 }
+
+/// Two raw GETs, the second on the raw connection the first used.
+#[cfg(feature = "raw-hyper")]
+async fn raw_get_twice(user: &mut GooseUser) -> TransactionResult {
+    user.raw_get("/first").await?.discard_body().await?;
+    user.raw_get("/second").await?.discard_body().await?;
+    Ok(())
+}
+
+#[cfg(feature = "raw-hyper")]
+#[tokio::test]
+/// A raw GET sent again after its reused connection closed carries the headers the
+/// before send hook set on the first attempt, and the hook runs once per request.
+async fn raw_get_sent_again_carries_the_hook_headers() {
+    let (host, seen) = start_server(Close::SecondRequestOnFirstConnection).await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let hook_calls = calls.clone();
+    let metrics = attack(&host, transaction!(raw_get_twice))
+        .set_before_send_hook(move |headers, _method, _url, _user| {
+            let call = hook_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            headers.insert("x-hook", call.to_string().parse().unwrap());
+        })
+        .execute()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        seen.requests(),
+        vec![
+            "GET /first HTTP/1.1 x-hook=1",
+            "GET /second HTTP/1.1 x-hook=2",
+            "GET /second HTTP/1.1 x-hook=2",
+        ]
+    );
+    assert_eq!(seen.connections(), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(recorded(&metrics, "GET /first"), (1, 0));
+    assert_eq!(recorded(&metrics, "GET /second"), (1, 0));
+}
