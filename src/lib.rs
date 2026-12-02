@@ -871,6 +871,8 @@ pub struct GooseAttack {
     worker_data_hook: Option<Arc<WorkerDataHook>>,
     /// What the hook returned for this process, given to every user.
     worker_data: Option<Arc<[u8]>>,
+    /// The hook [`GooseAttack::set_before_send_hook`] registered.
+    before_send_hook: Option<Arc<dyn goose::BeforeSendHook>>,
     /// Everything a Gaggle manager or worker keeps, and the shadow merge.
     #[cfg(feature = "gaggle")]
     gaggle: gaggle::run::GaggleState,
@@ -1005,6 +1007,7 @@ impl GooseAttack {
             user_ordinals: std::collections::VecDeque::new(),
             worker_data_hook: None,
             worker_data: None,
+            before_send_hook: None,
             #[cfg(feature = "gaggle")]
             gaggle: Default::default(),
             defaults: GooseDefaults::default(),
@@ -1063,6 +1066,7 @@ impl GooseAttack {
             user_ordinals: std::collections::VecDeque::new(),
             worker_data_hook: None,
             worker_data: None,
+            before_send_hook: None,
             #[cfg(feature = "gaggle")]
             gaggle: Default::default(),
             defaults: GooseDefaults::default(),
@@ -1339,6 +1343,106 @@ impl GooseAttack {
         F: Fn(&WorkerShare) -> Vec<u8> + Send + Sync + 'static,
     {
         self.worker_data_hook = Some(Arc::new(hook));
+        self
+    }
+
+    /// Run a hook on every request just before it is sent, to change its headers:
+    /// add an auth token, a trace header or a signature, say. The hook is given the
+    /// request's headers to change, its method and URL, and the user sending it.
+    ///
+    /// It runs on every request, those of `test_start` and `test_stop` and raw
+    /// hyper requests too. It can read per user state through the [`GooseUser`],
+    /// such as a token a transaction stored with
+    /// [`set_session_data`](./goose/struct.GooseUser.html#method.set_session_data).
+    /// It never sees the body, so it can sign the method, URL and headers but not
+    /// the body. It runs inside the request's timed window, so its cost counts in
+    /// the response time: it must not block. A request sent again after the server
+    /// closed the connection carries the headers the hook set, without running it
+    /// again, and so does a redirect the client follows: the hook sees only the
+    /// URL the transaction requested. The request log shows the headers as they
+    /// were before the hook ran.
+    ///
+    /// A transaction can request an absolute URL on another host, port or scheme,
+    /// so check the URL's origin ([`url::Url::origin`]), not only its host, before
+    /// adding a credential. A redirect to another origin keeps custom headers the
+    /// hook set, such as `x-api-key`: of the credential headers, reqwest removes
+    /// only `Authorization`, `Cookie`, `Cookie2`, `Proxy-Authorization` and
+    /// `WWW-Authenticate`. So put a credential in `Authorization` where the server
+    /// allows it. Raw hyper requests follow no redirects.
+    ///
+    /// Calling this again replaces the earlier hook.
+    ///
+    /// The Book's section [Changing Every Request's
+    /// Headers](https://www.goose.rs/getting-started/creating.html#changing-every-requests-headers)
+    /// has more examples: an API key for the target only, and a trace header on
+    /// each request.
+    ///
+    /// # Example
+    /// A login transaction stores a token and the origin it came from, and the
+    /// hook adds the token to every later request to that origin. A transaction
+    /// that stores a new token changes what the next request carries.
+    /// ```rust,no_run
+    /// use goose::prelude::*;
+    ///
+    /// #[derive(Clone)]
+    /// struct Token {
+    ///     bearer: String,
+    ///     origin: String,
+    /// }
+    ///
+    /// #[tokio::main]
+    /// async fn main() -> Result<(), GooseError> {
+    ///     GooseAttack::initialize()?
+    ///         .set_before_send_hook(|headers, _method, url, user| {
+    ///             if let Some(token) = user.get_session_data::<Token>() {
+    ///                 if url.origin().ascii_serialization() != token.origin {
+    ///                     return;
+    ///                 }
+    ///                 // A token that is not a valid header value is skipped.
+    ///                 if let Ok(value) = token.bearer.parse() {
+    ///                     headers.insert("authorization", value);
+    ///                 }
+    ///             }
+    ///         })
+    ///         .register_scenario(
+    ///             scenario!("Api")
+    ///                 .register_transaction(transaction!(login).set_on_start())
+    ///                 .register_transaction(transaction!(orders)),
+    ///         )
+    ///         .execute()
+    ///         .await?;
+    ///
+    ///     Ok(())
+    /// }
+    ///
+    /// async fn login(user: &mut GooseUser) -> TransactionResult {
+    ///     // Taken before the request: a redirect followed with --sticky-follow
+    ///     // changes the user's base URL.
+    ///     let origin = user.base_url.origin().ascii_serialization();
+    ///     let params = [("username", "test_user"), ("password", "secret")];
+    ///     // An error status fails the transaction and stores no token.
+    ///     let token = user
+    ///         .post_form("/login", &params)
+    ///         .await?
+    ///         .response?
+    ///         .error_for_status()?
+    ///         .text()
+    ///         .await?;
+    ///     let bearer = format!("Bearer {}", token.trim());
+    ///     user.set_session_data(Token { bearer, origin });
+    ///     Ok(())
+    /// }
+    ///
+    /// async fn orders(user: &mut GooseUser) -> TransactionResult {
+    ///     let _ = user.get("/api/orders").await?.discard_body().await;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn set_before_send_hook<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(&mut http::HeaderMap, &http::Method, &url::Url, &GooseUser) + Send + Sync + 'static,
+    {
+        self.before_send_hook = Some(Arc::new(hook));
         self
     }
 
@@ -2815,6 +2919,7 @@ impl GooseAttack {
                     .transpose()?,
                 self.users_gzip(),
             )?;
+            user.before_send_hook.clone_from(&self.before_send_hook);
             let function = &t.function;
             let _ = function(&mut user).await;
             // Read any body the transaction dropped unread, as a user does.
@@ -2843,6 +2948,7 @@ impl GooseAttack {
                     .transpose()?,
                 self.users_gzip(),
             )?;
+            user.before_send_hook.clone_from(&self.before_send_hook);
             let function = &t.function;
             let _ = function(&mut user).await;
             // Read any body the transaction dropped unread, as a user does.
@@ -3202,6 +3308,11 @@ impl GooseAttack {
 
                 // The worker data hook's bytes, shared by every user.
                 thread_user.worker_data.clone_from(&self.worker_data);
+
+                // The before send hook, shared by every user.
+                thread_user
+                    .before_send_hook
+                    .clone_from(&self.before_send_hook);
 
                 // Copy the GooseUser-metrics sender channel, used by all threads.
                 thread_user.metrics_channel =
