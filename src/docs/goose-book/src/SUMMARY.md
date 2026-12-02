@@ -61,6 +61,7 @@
     - [GraphQL](example/graphql.md)
     - [Server Sent Events](example/sse.md)
     - [TCP Load Test](example/tcp.md)
+    - [gRPC Load Test](example/grpc.md)
     - [Drupal Memcache](example/drupal-memcache.md)
     - [Umami](example/umami.md)
 
