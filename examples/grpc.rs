@@ -2,6 +2,22 @@
 //!
 //! Run `cargo run --example grpc -- --users 20 --run-time 15s` for a local
 //! server, or pass its HTTP address with `--host`.
+//!
+//! ## License
+//!
+//! Copyright 2020-2026 Jeremy Andrews
+//!
+//! Licensed under the Apache License, Version 2.0 (the "License");
+//! you may not use this file except in compliance with the License.
+//! You may obtain a copy of the License at
+//!
+//! <http://www.apache.org/licenses/LICENSE-2.0>
+//!
+//! Unless required by applicable law or agreed to in writing, software
+//! distributed under the License is distributed on an "AS IS" BASIS,
+//! WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//! See the License for the specific language governing permissions and
+//! limitations under the License.
 
 use futures::stream;
 use goose::config::GooseConfiguration;
@@ -59,27 +75,20 @@ async fn main() -> Result<(), GooseError> {
 
 #[derive(Clone)]
 struct Session {
-    channel: Result<Channel, String>,
+    channel: Channel,
     unary_calls: usize,
 }
 
 async fn connect(user: &mut GooseUser) -> TransactionResult {
-    let channel = async {
-        Endpoint::from_shared(user.base_url.to_string())?
-            .connect()
-            .await
-    }
-    .await
-    .map_err(|e| e.to_string());
-    let result = channel
-        .as_ref()
-        .map(|_| ())
-        .map_err(|e| Box::new(TransactionError::Custom(e.clone())));
+    let endpoint = Endpoint::from_shared(user.base_url.to_string())
+        .map_err(|e| Box::new(TransactionError::Custom(e.to_string())))?;
     user.set_session_data(Session {
-        channel,
+        channel: endpoint
+            .connect_timeout(Duration::from_secs(5))
+            .connect_lazy(),
         unary_calls: 0,
     });
-    result
+    Ok(())
 }
 
 enum CallError {
@@ -87,13 +96,13 @@ enum CallError {
     Status(Status),
 }
 
-async fn client(user: &GooseUser) -> Result<Grpc<Channel>, CallError> {
-    let channel = user
-        .get_session_data_unchecked::<Session>()
-        .channel
-        .clone()
-        .map_err(CallError::Transport)?;
-    let mut client = Grpc::new(channel);
+fn session(user: &mut GooseUser) -> Result<&mut Session, CallError> {
+    user.get_session_data_mut::<Session>()
+        .ok_or_else(|| CallError::Transport("invalid gRPC endpoint".to_owned()))
+}
+
+async fn client(session: &Session) -> Result<Grpc<Channel>, CallError> {
+    let mut client = Grpc::new(session.channel.clone());
     client
         .ready()
         .await
@@ -102,15 +111,15 @@ async fn client(user: &GooseUser) -> Result<Grpc<Channel>, CallError> {
 }
 
 async fn unary(user: &mut GooseUser) -> TransactionResult {
-    let session = user.get_session_data_unchecked_mut::<Session>();
-    session.unary_calls += 1;
-    let request = Chunk {
-        reject: session.unary_calls.is_multiple_of(FAIL_EVERY),
-        ..Default::default()
-    };
     let started = Instant::now();
     let result = async {
-        client(user)
+        let session = session(user)?;
+        session.unary_calls += 1;
+        let request = Chunk {
+            reject: session.unary_calls.is_multiple_of(FAIL_EVERY),
+            ..Default::default()
+        };
+        client(session)
             .await?
             .unary(
                 Request::new(request),
@@ -124,6 +133,8 @@ async fn unary(user: &mut GooseUser) -> TransactionResult {
     record(user, result, &[("unary", started.elapsed())]).await
 }
 
+/// Measure the tail when tonic polls the final chunk, since the stream can be
+/// buffered before the server receives it.
 async fn upload(user: &mut GooseUser) -> TransactionResult {
     let data = bytes::Bytes::from(vec![0; CHUNK_SIZE]);
     let last_chunk = Arc::new(OnceLock::new());
@@ -139,7 +150,7 @@ async fn upload(user: &mut GooseUser) -> TransactionResult {
     }));
     let started = Instant::now();
     let result = async {
-        client(user)
+        client(session(user)?)
             .await?
             .client_streaming(
                 Request::new(chunks),
@@ -165,7 +176,15 @@ async fn record(
 ) -> TransactionResult {
     let (code, error) = match &result {
         Ok(_) => (Some(Code::Ok), None),
-        Err(CallError::Status(status)) => (Some(status.code()), Some(status.message())),
+        Err(CallError::Status(status)) => {
+            let code = status.code();
+            let message = if status.message().is_empty() {
+                code.description()
+            } else {
+                status.message()
+            };
+            (Some(code), Some(message))
+        }
         Err(CallError::Transport(message)) => (None, Some(message.as_str())),
     };
     for &(name, elapsed) in times {
@@ -185,6 +204,7 @@ async fn record(
     }
 }
 
+/// Handwritten dispatch keeps the loopback server buildable without protoc.
 mod local {
     use super::*;
     use std::convert::Infallible;
@@ -246,5 +266,54 @@ mod local {
                 })
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goose::logger::GooseLog;
+    use tokio::net::TcpSocket;
+
+    #[tokio::test]
+    async fn user_recovers_when_server_starts_after_first_call() {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let host = format!("http://{}", socket.local_addr().unwrap());
+        let mut user =
+            GooseUser::single(host.parse().unwrap(), &GooseConfiguration::default()).unwrap();
+
+        connect(&mut user).await.unwrap();
+        unary(&mut user).await.unwrap_err();
+        let incoming = tonic::transport::server::TcpIncoming::from(socket.listen(16).unwrap());
+        let server = tokio::spawn(
+            Server::builder()
+                .add_service(local::Load)
+                .serve_with_incoming(incoming),
+        );
+        unary(&mut user).await.unwrap();
+        upload(&mut user).await.unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn empty_status_message_records_the_code_description() {
+        let config =
+            GooseConfiguration::parse_args_default(&["--request-log", "requests.log"]).unwrap();
+        let mut user = GooseUser::single("http://127.0.0.1".parse().unwrap(), &config).unwrap();
+        let (sender, receiver) = flume::unbounded();
+        user.logger = Some(sender);
+        let result = Err(CallError::Status(Status::invalid_argument("")));
+        let error = record(&mut user, result, &[("unary", Duration::ZERO)])
+            .await
+            .unwrap_err();
+        let message = Code::InvalidArgument.description();
+        assert!(matches!(*error, TransactionError::Custom(ref text) if text == message));
+        let Some(GooseLog::Request(metric)) = receiver.try_recv().unwrap() else {
+            panic!("expected request log");
+        };
+        assert!(!metric.success);
+        assert_eq!(metric.status_code, 3);
+        assert_eq!(metric.error, message);
     }
 }
