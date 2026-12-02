@@ -8,6 +8,8 @@ The [`examples/closure.rs`](https://github.com/tag1consulting/goose/blob/main/ex
 
 Each user pauses 5 to 15 seconds after each transaction, so 200 users make about 20 requests a second; each user loads the three paths in turn, so the counts fall in the vector's order. The closures carry no names, so the dashboard's Transactions table lists them by number alone, 1.1 to 1.3; the request names are the paths. With `-q` Goose does not print the dashboard's address when it starts: open `http://127.0.0.1:5118` while the test runs. If that tab is still open when the run ends, Goose prints the address and waits for Ctrl-C.
 
+[Custom Run Time Options](../getting-started/custom.md#using-an-option-in-a-transaction) builds a transaction from a closure that captures the load test's own options.
+
 ## Details
 
 The paths to be loaded are first defined in a vector:

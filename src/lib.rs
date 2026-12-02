@@ -71,6 +71,11 @@ pub mod util;
 #[doc = include_str!("docs/goose-book/src/getting-started/tips.md")]
 struct BookTips;
 
+// Compiles the code on the Book's Custom Options page under `cargo test --doc`.
+#[cfg(doctest)]
+#[doc = include_str!("docs/goose-book/src/getting-started/custom.md")]
+struct BookCustomOptions;
+
 use lazy_static::lazy_static;
 use rand::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
