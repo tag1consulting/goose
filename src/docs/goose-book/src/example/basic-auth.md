@@ -72,6 +72,8 @@ async fn setup_basic_auth_client(user: &mut GooseUser) -> TransactionResult {
 }
 ```
 
+To add a header that changes per request or per user, or only for one origin, see the [before send hook](../getting-started/creating.md#changing-every-requests-headers).
+
 **Advantages:**
 - Set up once per user
 - Applies to every request the user makes, static assets included

@@ -1367,23 +1367,56 @@ impl GooseAttack {
     ///
     /// Calling this again replaces the earlier hook.
     ///
+    /// The Book's section [Changing Every Request's
+    /// Headers](https://www.goose.rs/getting-started/creating.html#changing-every-requests-headers)
+    /// has more examples: an API key for the target only, and a trace header on
+    /// each request.
+    ///
     /// # Example
+    /// A login transaction stores a token, and the hook adds it to every later
+    /// request to the load test's own origin. A transaction that stores a new token
+    /// changes what the next request carries.
     /// ```rust
     /// use goose::prelude::*;
+    ///
+    /// #[derive(Clone)]
+    /// struct Token(String);
     ///
     /// #[tokio::main]
     /// async fn main() -> Result<(), GooseError> {
     ///     GooseAttack::initialize()?
-    ///         .set_before_send_hook(|headers, _method, _url, _user| {
-    ///             headers.insert("x-load-test", "goose".parse().unwrap());
+    ///         .set_before_send_hook(|headers, _method, url, user| {
+    ///             if url.origin() != user.base_url.origin() {
+    ///                 return;
+    ///             }
+    ///             if let Some(Token(token)) = user.get_session_data::<Token>() {
+    ///                 // A token that is not a valid header value is skipped.
+    ///                 if let Ok(value) = format!("Bearer {token}").parse() {
+    ///                     headers.insert("authorization", value);
+    ///                 }
+    ///             }
     ///         })
-    ///         .register_scenario(scenario!("LoadTest").register_transaction(transaction!(index)));
+    ///         .register_scenario(
+    ///             scenario!("Api")
+    ///                 .register_transaction(transaction!(login).set_on_start())
+    ///                 .register_transaction(transaction!(orders)),
+    ///         );
     ///
     ///     Ok(())
     /// }
     ///
-    /// async fn index(user: &mut GooseUser) -> TransactionResult {
-    ///     let _ = user.get("/").await?.discard_body().await;
+    /// async fn login(user: &mut GooseUser) -> TransactionResult {
+    ///     let params = [("username", "test_user"), ("password", "secret")];
+    ///     if let Ok(response) = user.post_form("/login", &params).await?.response {
+    ///         if let Ok(token) = response.text().await {
+    ///             user.set_session_data(Token(token));
+    ///         }
+    ///     }
+    ///     Ok(())
+    /// }
+    ///
+    /// async fn orders(user: &mut GooseUser) -> TransactionResult {
+    ///     let _ = user.get("/api/orders").await?.discard_body().await;
     ///     Ok(())
     /// }
     /// ```
