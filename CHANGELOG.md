@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.20.0-dev
+ - [#872](https://github.com/tag1consulting/goose/pull/872) the Goose Book's Custom Options page has a new section, Using an option in a transaction: `transaction!` is shorthand for `Transaction::new` over a plain function, so a transaction that uses a load test's own option is built from a closure that captures an `Arc` of the options; the page's examples run as doc tests
  - [#868](https://github.com/tag1consulting/goose/pull/868) the Book's regex tip reads a quoted form value whole, where `value="a'b"` gave `a`, and its examples run as doc tests
  - [#871](https://github.com/tag1consulting/goose/pull/871) add a gRPC example that records unary and client streaming status codes and times an upload from its last chunk to the response (closes #9)
  - [#869](https://github.com/tag1consulting/goose/pull/869) a test plan step of 0 seconds that keeps its users, such as the `10,0s` in `10,1m;10,0s;0,30s`, is over at once, where the plan never reached its ramp down as `util::ms_timer_expired` treats 0 ms as never expired. A plan whose last step has users still holds them until Ctrl-C, and now says so once when it gets there, naming a step to 0 users such as `0,0s` to stop on its own
