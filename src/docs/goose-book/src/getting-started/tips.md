@@ -79,7 +79,7 @@ async fn login_page(user: &mut GooseUser) -> TransactionResult {
 }
 ```
 
-When the pattern is built from an argument, keep a regex for each value in a map. Pass the value through `regex::escape`, so a form name such as `user[id]` matches itself and not a character class. Cloning a `Regex` is cheap, as clones share the compiled program. Every value stays in the map until the process ends, so build patterns this way only from a small, fixed set of values, such as the names of a form's fields, never from a value that changes with each request, such as an ID:
+When the pattern is built from an argument, keep a regex for each value in a map. Pass the value through `regex::escape`, so a form name such as `user[id]` matches itself and not a character class. Cloning a `Regex` is cheap, as clones share the compiled program. Every value stays in the map until the process ends, so build patterns this way only from a small, fixed set of values, such as the names of a form's fields:
 
 ```rust
 # use regex::Regex;
@@ -110,7 +110,8 @@ fn get_form_value(html: &str, name: &str) -> Option<String> {
 # assert_eq!(get_form_value(r#"name="a" value="a'b""#, "a").as_deref(), Some("a'b"));
 # assert_eq!(get_form_value(r#"name="a" value="""#, "a").as_deref(), Some(""));
 # assert_eq!(get_form_value(r#"name="user[id]" value="1""#, "user[id]").as_deref(), Some("1"));
-# BY_NAME.lock().unwrap().insert("b".to_string(), Regex::new("stored").unwrap());
+# form_value_regex("b");
+# *BY_NAME.lock().unwrap().get_mut("b").unwrap() = Regex::new("stored").unwrap();
 # assert_eq!(form_value_regex("b").as_str(), "stored");
 ```
 
