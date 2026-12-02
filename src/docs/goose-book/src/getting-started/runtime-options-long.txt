@@ -236,7 +236,8 @@ Reports:
           After Goose saves a run, deletes older saved runs in the same parent
           folder. N counts every saved run there, not only runs of this test.
           Unset or 0 keeps every run. Only the reports and logs that dashboard
-          Delete removes are deleted; other files stay.
+          Delete removes are deleted; other files stay. Needs a bare
+          --report-file or --dashboard, without --no-metrics.
 
           Example: --keep-runs 10. Set in code with GooseDefault::KeepRuns.
 

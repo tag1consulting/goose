@@ -360,6 +360,7 @@ pub struct GooseConfiguration {
     /// After Goose saves a run, deletes older saved runs in the same parent folder. N counts
     /// every saved run there, not only runs of this test. Unset or 0 keeps every run. Only
     /// the reports and logs that dashboard Delete removes are deleted; other files stay.
+    /// Needs a bare --report-file or --dashboard, without --no-metrics.
     ///
     /// Example: --keep-runs 10. Set in code with GooseDefault::KeepRuns.
     #[arg(help_heading = "Reports", long, value_name = "N")]
@@ -5408,6 +5409,18 @@ impl GooseConfiguration {
             }
         }
 
+        if self.keep_runs.is_some_and(|keep| keep > 0)
+            && !self.save_report_at_start()
+            && !self.is_worker()
+        {
+            return Err(GooseError::InvalidOption {
+                option: "`configuration.keep_runs`".to_string(),
+                value: self.keep_runs.unwrap().to_string(),
+                detail: "`configuration.keep_runs` (--keep-runs) needs a saved run: add a bare --report-file or --dashboard, without --no-metrics."
+                    .to_string(),
+            });
+        }
+
         // Graph data goes in a JSON report, which --pdf-print-html does not write.
         if self.report_graph_data && self.report_file.is_empty() && !self.dashboard {
             return Err(GooseError::InvalidOption {
@@ -8123,6 +8136,25 @@ mod test {
         assert_eq!(as_json(&resolve(&[], &defaults))["keep_runs"], 3);
         let config = resolve(&["--keep-runs", "0"], &defaults);
         assert_eq!(as_json(&config)["keep_runs"], 0);
+    }
+
+    #[test]
+    fn keep_runs_needs_a_saved_run() {
+        for args in [
+            &["--keep-runs", "2"][..],
+            &["--keep-runs", "2", "--no-metrics"][..],
+            &["--keep-runs", "2", "--goose-log"][..],
+        ] {
+            let config = resolve(args, &GooseDefaults::default());
+            assert_eq!(refused_option(&config), "`configuration.keep_runs`");
+        }
+        let config = resolve(
+            &["--keep-runs", "2", "--report-file"],
+            &GooseDefaults::default(),
+        );
+        assert!(config.validate().is_ok(), "{:?}", config.validate());
+        let config = resolve(&["--keep-runs", "0"], &GooseDefaults::default());
+        assert!(config.validate().is_ok(), "{:?}", config.validate());
     }
 
     /// `--throttle-requests 0` undoes `GooseDefault::ThrottleRequests`.

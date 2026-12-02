@@ -1147,7 +1147,7 @@ impl GooseAttack {
                 self.output.last_report = Some(folder.to_string_lossy().into_owned());
                 self.output.set_error(None);
                 self.output.writes.fetch_add(1, Ordering::Relaxed);
-                prune_saved_runs(&self.configuration, &folder);
+                prune_saved_runs(&self.configuration);
                 report_files
             }
             Err(e) => {
@@ -1630,6 +1630,7 @@ pub(crate) fn is_reserved(folder: &Path) -> bool {
     std::fs::symlink_metadata(folder.join(RESERVED)).is_ok()
 }
 
+/// Remove a saved run's reports and Goose logs, then its folder if empty.
 /// Unknown files keep the folder in place. Symlinks are removed, never followed.
 pub(crate) fn delete_run_files(folder: &Path) -> io::Result<()> {
     for file in deletable_files() {
@@ -1642,12 +1643,14 @@ pub(crate) fn delete_run_files(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn prune_saved_runs(configuration: &GooseConfiguration, saved: &Path) {
+/// Delete listed runs past the configured keep count, logging failures instead
+/// of returning them. Reserved folders, including the run just saved, stay.
+fn prune_saved_runs(configuration: &GooseConfiguration) {
     let Some(keep) = configuration.keep_runs.filter(|keep| *keep > 0) else {
         return;
     };
     let parent = parent_folder(configuration);
-    let listed = match list_reports(&parent, Some(saved), &mut ListingCache::new()) {
+    let listed = match list_reports(&parent, None, &mut ListingCache::new()) {
         Ok(listed) => listed,
         Err(e) => {
             warn!("[runs]: can't list saved runs in {}: {e}", parent.display());
@@ -1656,8 +1659,7 @@ fn prune_saved_runs(configuration: &GooseConfiguration, saved: &Path) {
     };
     for report in listed.iter().skip(keep) {
         let folder = parent.join(&report.name);
-        // The just saved folder is also where a bare Goose log stays open.
-        if folder == saved || is_reserved(&folder) {
+        if is_reserved(&folder) {
             continue;
         }
         if let Err(e) = delete_run_files(&folder) {
@@ -2277,13 +2279,21 @@ mod tests {
         assert!(!names.iter().any(|n| n.contains('/')));
     }
 
-    #[test]
-    fn keep_runs_removes_only_runs_older_than_the_newest_n() {
+    #[tokio::test]
+    async fn keep_runs_removes_only_runs_older_than_the_newest_n() {
         let parent = saved_runs("keep-two");
         let saved = parent.join("run-3");
         let mut configuration = configuration(Some(&saved));
         configuration.keep_runs = Some(2);
-        prune_saved_runs(&configuration, &saved);
+        let mut attack = GooseAttack::initialize_with_config(configuration).unwrap();
+        attack.run_in_progress = true;
+        attack.output.started = Some("2026-10-22T13:00:00Z".parse().unwrap());
+        attack.output.save_report = true;
+        attack.output.folder = Some(RunFolder {
+            path: saved.clone(),
+        });
+        std::fs::write(saved.join(RESERVED), "").unwrap();
+        attack.write_end_of_run(false).await.unwrap();
         for name in ["run-0", "run-1"] {
             assert!(!parent.join(name).exists(), "{}", name);
         }
@@ -2296,8 +2306,7 @@ mod tests {
     #[test]
     fn keep_runs_leaves_protected_folders_and_unknown_files() {
         let parent = saved_runs("keep-protected");
-        let saved = parent.join("run-3");
-        let mut configuration = configuration(Some(&saved));
+        let mut configuration = configuration(Some(&parent.join("run-3")));
         configuration.keep_runs = Some(1);
         std::fs::write(parent.join("run-0").join(RESERVED), "").unwrap();
         std::fs::write(parent.join("run-1").join("keep.txt"), "keep").unwrap();
@@ -2312,7 +2321,7 @@ mod tests {
             outside
         };
 
-        prune_saved_runs(&configuration, &saved);
+        prune_saved_runs(&configuration);
 
         assert!(parent.join("run-0").join(REPORT_JSON).is_file());
         assert!(parent.join("run-0").join(RESERVED).is_file());
@@ -2342,10 +2351,9 @@ mod tests {
     fn keep_runs_unset_or_zero_deletes_nothing() {
         for (name, keep) in [("keep-unset", None), ("keep-zero", Some(0))] {
             let parent = saved_runs(name);
-            let saved = parent.join("run-3");
-            let mut configuration = configuration(Some(&saved));
+            let mut configuration = configuration(Some(&parent.join("run-3")));
             configuration.keep_runs = keep;
-            prune_saved_runs(&configuration, &saved);
+            prune_saved_runs(&configuration);
             for index in 0..4 {
                 assert!(parent
                     .join(format!("run-{index}"))
