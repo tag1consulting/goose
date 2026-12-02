@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.20.0-dev
+ - [#868](https://github.com/tag1consulting/goose/pull/868) the Book's regex tip reads a quoted form value whole, where `value="a'b"` gave `a`, and its examples run as doc tests
  - [#871](https://github.com/tag1consulting/goose/pull/871) add a gRPC example that records unary and client streaming status codes and times an upload from its last chunk to the response (closes #9)
  - [#869](https://github.com/tag1consulting/goose/pull/869) a test plan step of 0 seconds that keeps its users, such as the `10,0s` in `10,1m;10,0s;0,30s`, is over at once, where the plan never reached its ramp down as `util::ms_timer_expired` treats 0 ms as never expired. A plan whose last step has users still holds them until Ctrl-C, and now says so once when it gets there, naming a step to 0 users such as `0,0s` to stop on its own
  - [#867](https://github.com/tag1consulting/goose/pull/867) new `GooseAttack::set_before_send_hook` registers one closure that changes the headers of every request, `test_start`, `test_stop` and raw hyper requests included, just before it is sent, given its method, URL and user but not its body; a redirect to another origin keeps the custom headers it set, as of the credential headers reqwest removes only `Authorization`, `Cookie`, `Cookie2`, `Proxy-Authorization` and `WWW-Authenticate`
