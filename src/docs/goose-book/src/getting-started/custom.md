@@ -178,7 +178,7 @@ async fn main() -> Result<(), GooseError> {
 
 Goose calls the closure each time a user runs the transaction. Clone the `Arc` before the `async move` block, so the future gets its own copy and the closure keeps the original. If the connection or the body read fails, the `?` after `discard_body` fails the transaction and skips the rest of the closure. Give the transaction a name with `set_name`; without one, it shows by its number alone, such as 1.1 on the dashboard.
 
-The closure uses any other setting the same way: an `if` to skip a request, `tokio::time::sleep` for a configured pause between two requests, or `format!` to add a query parameter. A pause counts toward the transaction's time.
+The closure uses any other setting the same way: an `if` to skip a request, `tokio::time::sleep` for a configured pause between two requests, or `format!` to add a query parameter, percent encoding any value that is not URL safe. A pause counts toward the transaction's time.
 
 To run the same transaction in another scenario with different settings, build the closure again around a second `Arc` that holds them. The users running a transaction share the `Arc` it captures and can only read it; per user state that changes belongs in [`GooseUser` session data](../example/session.md). The [Closure Example](../example/closure.md) builds a transaction from a closure for each of several paths.
 
