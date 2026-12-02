@@ -53,6 +53,7 @@ The following defaults can be configured with a `usize` integer:
  - port to bind WebSocket Controller to: `GooseDefault::WebSocketPort`
  - port to bind the dashboard to: `GooseDefault::DashboardPort`
  - maximum live dashboard clients: `GooseDefault::DashboardMaxClients`
+ - how many saved runs to keep, 0 keeps all: `GooseDefault::KeepRuns`
  - gzip every file in the run's folder, at a level from 1 to 9: `GooseDefault::Compress`
  - seconds to wait for a PDF report, with the `pdf-reports` feature: `GooseDefault::PdfTimeout`
 

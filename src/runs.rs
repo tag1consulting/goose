@@ -1147,7 +1147,15 @@ impl GooseAttack {
                 self.output.last_report = Some(folder.to_string_lossy().into_owned());
                 self.output.set_error(None);
                 self.output.writes.fetch_add(1, Ordering::Relaxed);
-                prune_saved_runs(&self.configuration);
+                // Listing reads every saved report, so it runs off the async
+                // runtime. The run just saved stays reserved until it ends.
+                let parent = parent_folder(&self.configuration);
+                let keep = self.configuration.keep_runs;
+                if let Err(e) =
+                    tokio::task::spawn_blocking(move || prune_saved_runs(&parent, keep)).await
+                {
+                    warn!("[runs]: can't prune saved runs: {e}");
+                }
                 report_files
             }
             Err(e) => {
@@ -1643,14 +1651,14 @@ pub(crate) fn delete_run_files(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Delete listed runs past the configured keep count, logging failures instead
-/// of returning them. Reserved folders, including the run just saved, stay.
-fn prune_saved_runs(configuration: &GooseConfiguration) {
-    let Some(keep) = configuration.keep_runs.filter(|keep| *keep > 0) else {
+/// Delete the runs listed in `parent` past the newest `keep`, logging failures
+/// instead of returning them. `None` or 0 keeps all. Reserved folders,
+/// including the run just saved, stay.
+fn prune_saved_runs(parent: &Path, keep: Option<usize>) {
+    let Some(keep) = keep.filter(|keep| *keep > 0) else {
         return;
     };
-    let parent = parent_folder(configuration);
-    let listed = match list_reports(&parent, None, &mut ListingCache::new()) {
+    let listed = match list_reports(parent, None, &mut ListingCache::new()) {
         Ok(listed) => listed,
         Err(e) => {
             warn!("[runs]: can't list saved runs in {}: {e}", parent.display());
@@ -2279,12 +2287,11 @@ mod tests {
         assert!(!names.iter().any(|n| n.contains('/')));
     }
 
-    #[tokio::test]
-    async fn keep_runs_removes_only_runs_older_than_the_newest_n() {
-        let parent = saved_runs("keep-two");
+    /// A run saving into `parent`'s `run-3`, reserved, that keeps `keep` runs.
+    fn ending_run(parent: &Path, keep: usize) -> GooseAttack {
         let saved = parent.join("run-3");
         let mut configuration = configuration(Some(&saved));
-        configuration.keep_runs = Some(2);
+        configuration.keep_runs = Some(keep);
         let mut attack = GooseAttack::initialize_with_config(configuration).unwrap();
         attack.run_in_progress = true;
         attack.output.started = Some("2026-10-22T13:00:00Z".parse().unwrap());
@@ -2293,10 +2300,38 @@ mod tests {
             path: saved.clone(),
         });
         std::fs::write(saved.join(RESERVED), "").unwrap();
+        attack
+    }
+
+    #[tokio::test]
+    async fn keep_runs_removes_only_runs_older_than_the_newest_n() {
+        let parent = saved_runs("keep-two");
+        let mut attack = ending_run(&parent, 2);
         attack.write_end_of_run(false).await.unwrap();
         for name in ["run-0", "run-1"] {
             assert!(!parent.join(name).exists(), "{}", name);
         }
+        for name in ["run-2", "run-3"] {
+            assert!(parent.join(name).join(REPORT_JSON).is_file(), "{}", name);
+        }
+        std::fs::remove_dir_all(&parent).ok();
+    }
+
+    /// A saved run that can't be deleted is logged and left, and the run
+    /// still ends well.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn keep_runs_deletion_failure_does_not_fail_the_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = saved_runs("keep-fails");
+        let mut attack = ending_run(&parent, 2);
+        let locked = parent.join("run-0");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = attack.write_end_of_run(false).await;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.is_ok(), "{:?}", result);
+        assert!(locked.join(REPORT_JSON).is_file());
+        assert!(!parent.join("run-1").exists());
         for name in ["run-2", "run-3"] {
             assert!(parent.join(name).join(REPORT_JSON).is_file(), "{}", name);
         }
@@ -2321,7 +2356,7 @@ mod tests {
             outside
         };
 
-        prune_saved_runs(&configuration);
+        prune_saved_runs(&parent_folder(&configuration), configuration.keep_runs);
 
         assert!(parent.join("run-0").join(REPORT_JSON).is_file());
         assert!(parent.join("run-0").join(RESERVED).is_file());
@@ -2353,7 +2388,7 @@ mod tests {
             let parent = saved_runs(name);
             let mut configuration = configuration(Some(&parent.join("run-3")));
             configuration.keep_runs = keep;
-            prune_saved_runs(&configuration);
+            prune_saved_runs(&parent_folder(&configuration), configuration.keep_runs);
             for index in 0..4 {
                 assert!(parent
                     .join(format!("run-{index}"))

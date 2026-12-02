@@ -357,8 +357,9 @@ pub struct GooseConfiguration {
     pub output_dir: Option<String>,
     /// Keep only the newest N saved runs
     ///
-    /// After Goose saves a run, deletes older saved runs in the same parent folder. N counts
-    /// every saved run there, not only runs of this test. Unset or 0 keeps every run. Only
+    /// After Goose saves a run, deletes older saved runs in its parent folder: goose-runs,
+    /// or the folder --output-dir sits in, which is the current folder for a bare name such
+    /// as --output-dir nightly. N counts every saved run there, not only runs of this test. Unset or 0 keeps every run. Only
     /// the reports and logs that dashboard Delete removes are deleted; other files stay.
     /// Needs a bare --report-file or --dashboard, without --no-metrics.
     ///
