@@ -2787,7 +2787,6 @@ async fn delete_report_handler(
     if let Some(refused) = refused {
         return conflict(refused);
     }
-    // `remove_file` removes a symlink, never what it points to.
     let name_for_check = name.clone();
     let reports_dir = state.saved_runs.parent.clone();
     let removed = tokio::task::spawn_blocking(move || {
@@ -2799,14 +2798,7 @@ async fn delete_report_handler(
         if runs::is_reserved(&folder) {
             return Ok(Some(StatusCode::CONFLICT));
         }
-        for file in runs::deletable_files() {
-            let path = folder.join(file);
-            if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_dir()) {
-                std::fs::remove_file(&path)?;
-            }
-        }
-        // A folder that still holds other files stays.
-        let _ = std::fs::remove_dir(&folder);
+        runs::delete_run_files(&folder)?;
         Ok::<_, std::io::Error>(None)
     })
     .await;

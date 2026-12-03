@@ -355,6 +355,17 @@ pub struct GooseConfiguration {
             GooseDefault::OutputDir."
     )]
     pub output_dir: Option<String>,
+    /// Keep only the newest N saved runs
+    ///
+    /// After Goose saves a run, deletes older saved runs in its parent folder: goose-runs,
+    /// or the folder --output-dir sits in, which is the current folder for a bare name such
+    /// as --output-dir nightly. N counts every saved run there, not only runs of this test. Unset or 0 keeps every run. Only
+    /// the reports and logs that dashboard Delete removes are deleted; other files stay.
+    /// Needs a bare --report-file or --dashboard, without --no-metrics.
+    ///
+    /// Example: --keep-runs 10. Set in code with GooseDefault::KeepRuns.
+    #[arg(help_heading = "Reports", long, value_name = "N")]
+    pub keep_runs: Option<usize>,
     /// Gzip files in the run's folder, 1 to 9
     ///
     /// Gzips every file Goose writes into the run's folder, each named with .gz added. A
@@ -1156,6 +1167,7 @@ impl std::fmt::Debug for GooseConfiguration {
             no_error_summary,
             report_file,
             output_dir,
+            keep_runs,
             compress,
             notes,
             report_graph_data,
@@ -1273,6 +1285,7 @@ impl std::fmt::Debug for GooseConfiguration {
             .field("no_error_summary", no_error_summary)
             .field("report_file", report_file)
             .field("output_dir", output_dir)
+            .field("keep_runs", keep_runs)
             .field("compress", compress)
             .field("notes", notes)
             .field("report_graph_data", report_graph_data)
@@ -1776,6 +1789,8 @@ pub(crate) struct GooseDefaults {
     pub no_granular_report: Option<bool>,
     /// An optional default for the run's folder.
     pub output_dir: Option<String>,
+    /// An optional default for how many saved runs to keep.
+    pub keep_runs: Option<usize>,
     /// An optional default for the notes stored with the run's reports.
     pub notes: Option<String>,
     /// An optional default for gzipping each file in the run's folder, and the gzip level.
@@ -1983,6 +1998,8 @@ pub enum GooseDefault {
     NoGranularData,
     /// An optional default for the run's folder.
     OutputDir,
+    /// An optional default for how many saved runs to keep.
+    KeepRuns,
     /// An optional default for the notes stored with the run's reports.
     Notes,
     /// An optional default for gzipping each file in the run's folder, and the gzip level, 1 to 9.
@@ -2157,6 +2174,7 @@ pub enum GooseDefault {
 /// [`usize`] integer:
 ///  - [`GooseDefault::Users`]
 ///  - [`GooseDefault::Compress`]
+///  - [`GooseDefault::KeepRuns`]
 ///  - [`GooseDefault::IncreaseTime`]
 ///  - [`GooseDefault::DecreaseTime`]
 ///  - [`GooseDefault::RunTime`]
@@ -2285,6 +2303,7 @@ impl GooseDefaultType<&str> for GooseAttack {
             }
             // Otherwise display a helpful and explicit error.
             GooseDefault::Users
+            | GooseDefault::KeepRuns
             | GooseDefault::IncreaseTime
             | GooseDefault::DecreaseTime
             | GooseDefault::RunTime
@@ -2396,6 +2415,7 @@ impl GooseDefaultType<usize> for GooseAttack {
     fn set_default(mut self, key: GooseDefault, value: usize) -> Result<Box<Self>, GooseError> {
         match key {
             GooseDefault::Users => self.defaults.users = Some(value),
+            GooseDefault::KeepRuns => self.defaults.keep_runs = Some(value),
             GooseDefault::Compress => {
                 self.defaults.compress = Some(std::convert::TryFrom::try_from(value).unwrap_or(u32::MAX))
             }
@@ -2595,6 +2615,7 @@ impl GooseDefaultType<bool> for GooseAttack {
                 })
             }
             GooseDefault::Users
+            | GooseDefault::KeepRuns
             | GooseDefault::IncreaseTime
             | GooseDefault::DecreaseTime
             | GooseDefault::RunTime
@@ -2746,6 +2767,7 @@ impl GooseDefaultType<GooseCoordinatedOmissionMitigation> for GooseAttack {
                 })
             }
             GooseDefault::Users
+            | GooseDefault::KeepRuns
             | GooseDefault::IncreaseTime
             | GooseDefault::DecreaseTime
             | GooseDefault::RunTime
@@ -2892,6 +2914,7 @@ impl GooseDefaultType<GooseLogFormat> for GooseAttack {
                 })
             }
             GooseDefault::Users
+            | GooseDefault::KeepRuns
             | GooseDefault::IncreaseTime
             | GooseDefault::DecreaseTime
             | GooseDefault::RunTime
@@ -2988,6 +3011,7 @@ impl GooseDefaultType<f64> for GooseAttack {
                 });
             }
             GooseDefault::Users
+            | GooseDefault::KeepRuns
             | GooseDefault::IncreaseTime
             | GooseDefault::DecreaseTime
             | GooseDefault::RunTime
@@ -3774,6 +3798,19 @@ impl GooseConfiguration {
                 value: defaults.output_dir.clone(),
                 filter: defaults.output_dir.is_none(),
                 message: "output_dir",
+            },
+        ]);
+
+        self.keep_runs = self.get_value(vec![
+            GooseValue {
+                value: self.keep_runs,
+                filter: self.keep_runs.is_none(),
+                message: "keep_runs",
+            },
+            GooseValue {
+                value: defaults.keep_runs,
+                filter: defaults.keep_runs.is_none(),
+                message: "keep_runs",
             },
         ]);
 
@@ -5373,6 +5410,18 @@ impl GooseConfiguration {
             }
         }
 
+        if self.keep_runs.is_some_and(|keep| keep > 0)
+            && !self.save_report_at_start()
+            && !self.is_worker()
+        {
+            return Err(GooseError::InvalidOption {
+                option: "`configuration.keep_runs`".to_string(),
+                value: self.keep_runs.unwrap().to_string(),
+                detail: "`configuration.keep_runs` (--keep-runs) needs a saved run: add a bare --report-file or --dashboard, without --no-metrics."
+                    .to_string(),
+            });
+        }
+
         // Graph data goes in a JSON report, which --pdf-print-html does not write.
         if self.report_graph_data && self.report_file.is_empty() && !self.dashboard {
             return Err(GooseError::InvalidOption {
@@ -6022,6 +6071,8 @@ mod test {
             .unwrap()
             .set_default(GooseDefault::RunningMetrics, 15)
             .unwrap()
+            .set_default(GooseDefault::KeepRuns, 10)
+            .unwrap()
             .set_default(GooseDefault::NoResetMetrics, true)
             .unwrap()
             .set_default(GooseDefault::NoMetrics, true)
@@ -6115,6 +6166,7 @@ mod test {
         assert!(goose_attack.defaults.quiet == Some(quiet as u8));
         assert!(goose_attack.defaults.verbose == Some(verbose as u8));
         assert!(goose_attack.defaults.running_metrics == Some(15));
+        assert!(goose_attack.defaults.keep_runs == Some(10));
         assert!(goose_attack.defaults.no_reset_metrics == Some(true));
         assert!(goose_attack.defaults.no_metrics == Some(true));
         assert!(goose_attack.defaults.no_transaction_metrics == Some(true));
@@ -6964,6 +7016,8 @@ mod test {
             "b.json",
             "--output-dir",
             "runs",
+            "--keep-runs",
+            "10",
             "--notes",
             "a note",
             "--report-graph-data",
@@ -7064,6 +7118,7 @@ mod test {
         assert!(c.no_error_summary);
         assert_eq!(c.report_file, vec!["a.html", "b.json"]);
         assert_eq!(c.output_dir.as_deref(), Some("runs"));
+        assert_eq!(c.keep_runs, Some(10));
         assert_eq!(c.notes.as_deref(), Some("a note"));
         assert!(c.report_graph_data);
         assert_eq!(c.baseline_file.as_deref(), Some("baseline.json"));
@@ -8074,6 +8129,33 @@ mod test {
         assert_eq!(as_json(&resolve(&[], &defaults))["iterations"], 3);
         let config = resolve(&["--iterations", "0"], &defaults);
         assert_eq!(as_json(&config)["iterations"], 0);
+    }
+
+    #[test]
+    fn goose_default_keep_runs_is_applied() {
+        let defaults = defaults_with(GooseDefault::KeepRuns, 3);
+        assert_eq!(as_json(&resolve(&[], &defaults))["keep_runs"], 3);
+        let config = resolve(&["--keep-runs", "0"], &defaults);
+        assert_eq!(as_json(&config)["keep_runs"], 0);
+    }
+
+    #[test]
+    fn keep_runs_needs_a_saved_run() {
+        for args in [
+            &["--keep-runs", "2"][..],
+            &["--keep-runs", "2", "--no-metrics"][..],
+            &["--keep-runs", "2", "--goose-log"][..],
+        ] {
+            let config = resolve(args, &GooseDefaults::default());
+            assert_eq!(refused_option(&config), "`configuration.keep_runs`");
+        }
+        let config = resolve(
+            &["--keep-runs", "2", "--report-file"],
+            &GooseDefaults::default(),
+        );
+        assert!(config.validate().is_ok(), "{:?}", config.validate());
+        let config = resolve(&["--keep-runs", "0"], &GooseDefaults::default());
+        assert!(config.validate().is_ok(), "{:?}", config.validate());
     }
 
     /// `--throttle-requests 0` undoes `GooseDefault::ThrottleRequests`.

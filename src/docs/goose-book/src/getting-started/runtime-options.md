@@ -36,6 +36,7 @@ The options a load test needs first are on [Common Options](common.md). Every ot
 | `--report-file`, `--pdf-print-html`, `--pdf-scale`, `--pdf-timeout` | [Common Options](common.md#writing-an-html-formatted-report) |
 | `--baseline-file` | [Common Options](common.md#comparing-against-a-baseline) |
 | `--output-dir`, `--notes` | [Common Options](common.md#run-folders), then [Output Files](output-files.md#files) |
+| `--keep-runs` | [Saved runs](../controller/overview.md#saved-runs) |
 | `--report-graph-data`, `--render-report` | [Common Options](common.md#graph-data-and-memory), then [Output Files](output-files.md) |
 | `--compress` | [Output Files](output-files.md#compression) |
 | `--no-granular-report` | [Metrics](metrics.md#requests) |

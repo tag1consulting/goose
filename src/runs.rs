@@ -1147,6 +1147,16 @@ impl GooseAttack {
                 self.output.last_report = Some(folder.to_string_lossy().into_owned());
                 self.output.set_error(None);
                 self.output.writes.fetch_add(1, Ordering::Relaxed);
+                // Listing reads every saved report, so it runs off the async
+                // runtime. The run just saved stays reserved until it ends.
+                if let Some(keep) = self.configuration.keep_runs.filter(|keep| *keep > 0) {
+                    let parent = parent_folder(&self.configuration);
+                    if let Err(e) =
+                        tokio::task::spawn_blocking(move || prune_saved_runs(&parent, keep)).await
+                    {
+                        warn!("[runs]: can't prune saved runs: {e}");
+                    }
+                }
                 report_files
             }
             Err(e) => {
@@ -1595,9 +1605,8 @@ pub(crate) fn utc_text(time: &str) -> Option<String> {
         .map(|time| time.strftime("%Y-%m-%d %H:%M:%S UTC").to_string())
 }
 
-/// The files `DELETE /api/v1/reports/{name}` removes from a run's folder:
-/// its reports and the logs Goose names there, plain and gzipped.
-#[cfg(feature = "dashboard")]
+/// The reports and logs Goose removes from a saved run's folder, plain and
+/// gzipped.
 pub(crate) fn deletable_files() -> Vec<String> {
     let mut names = vec![
         REPORT_JSON.to_string(),
@@ -1626,9 +1635,43 @@ pub(crate) fn deletable_files() -> Vec<String> {
 /// alone.
 /// A process that ended without giving the folder up leaves [`RESERVED`]
 /// behind; removing that file by hand frees the folder.
-#[cfg(feature = "dashboard")]
 pub(crate) fn is_reserved(folder: &Path) -> bool {
     std::fs::symlink_metadata(folder.join(RESERVED)).is_ok()
+}
+
+/// Remove a saved run's reports and Goose logs, then its folder if empty.
+/// Unknown files keep the folder in place. Symlinks are removed, never followed.
+pub(crate) fn delete_run_files(folder: &Path) -> io::Result<()> {
+    for file in deletable_files() {
+        let path = folder.join(file);
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_dir()) {
+            std::fs::remove_file(&path)?;
+        }
+    }
+    let _ = std::fs::remove_dir(folder);
+    Ok(())
+}
+
+/// Delete the runs listed in `parent` past the newest `keep`, logging failures
+/// instead of returning them. Reserved folders, including the run just saved,
+/// stay.
+fn prune_saved_runs(parent: &Path, keep: usize) {
+    let listed = match list_reports(parent, None, &mut ListingCache::new()) {
+        Ok(listed) => listed,
+        Err(e) => {
+            warn!("[runs]: can't list saved runs in {}: {e}", parent.display());
+            return;
+        }
+    };
+    for report in listed.iter().skip(keep) {
+        let folder = parent.join(&report.name);
+        if is_reserved(&folder) {
+            continue;
+        }
+        if let Err(e) = delete_run_files(&folder) {
+            warn!("[runs]: can't delete saved run {}: {e}", folder.display());
+        }
+    }
 }
 
 #[cfg(feature = "dashboard")]
@@ -1851,6 +1894,26 @@ mod tests {
             output_dir: output_dir.map(|dir| dir.to_string_lossy().into_owned()),
             ..Default::default()
         }
+    }
+
+    fn write_saved_run(folder: &Path, started: &str) {
+        std::fs::create_dir(folder).unwrap();
+        let report = serde_json::json!({
+            "started": started,
+            "raw_metrics": {"requests": {}},
+        });
+        std::fs::write(folder.join(REPORT_JSON), report.to_string()).unwrap();
+    }
+
+    fn saved_runs(name: &str) -> PathBuf {
+        let parent = temp_dir(name);
+        for index in 0..4 {
+            write_saved_run(
+                &parent.join(format!("run-{index}")),
+                &format!("2026-10-22T{}:00:00Z", 10 + index),
+            );
+        }
+        parent
     }
 
     #[test]
@@ -2208,7 +2271,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    #[cfg(feature = "dashboard")]
     #[test]
     fn delete_takes_plain_and_gzipped_names() {
         let names = deletable_files();
@@ -2221,6 +2283,125 @@ mod tests {
             assert!(names.iter().any(|n| n == name), "{}", name);
         }
         assert!(!names.iter().any(|n| n.contains('/')));
+    }
+
+    /// A run saving into `parent`'s `run-3`, reserved, that keeps `keep` runs.
+    fn ending_run(parent: &Path, keep: Option<usize>) -> GooseAttack {
+        let saved = parent.join("run-3");
+        let mut configuration = configuration(Some(&saved));
+        configuration.keep_runs = keep;
+        let mut attack = GooseAttack::initialize_with_config(configuration).unwrap();
+        attack.run_in_progress = true;
+        attack.output.started = Some("2026-10-22T13:00:00Z".parse().unwrap());
+        attack.output.save_report = true;
+        attack.output.folder = Some(RunFolder {
+            path: saved.clone(),
+        });
+        std::fs::write(saved.join(RESERVED), "").unwrap();
+        attack
+    }
+
+    #[tokio::test]
+    async fn keep_runs_removes_only_runs_older_than_the_newest_n() {
+        let parent = saved_runs("keep-two");
+        let mut attack = ending_run(&parent, Some(2));
+        attack.write_end_of_run(false).await.unwrap();
+        for name in ["run-0", "run-1"] {
+            assert!(!parent.join(name).exists(), "{}", name);
+        }
+        for name in ["run-2", "run-3"] {
+            assert!(parent.join(name).join(REPORT_JSON).is_file(), "{}", name);
+        }
+        std::fs::remove_dir_all(&parent).ok();
+    }
+
+    /// A saved run that can't be deleted is logged and left, and the run
+    /// still ends well.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn keep_runs_deletion_failure_does_not_fail_the_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = saved_runs("keep-fails");
+        let mut attack = ending_run(&parent, Some(2));
+        let locked = parent.join("run-0");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // A user that ignores permissions, such as root, can't make a deletion fail.
+        if std::fs::write(locked.join("probe"), "").is_ok() {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::remove_dir_all(&parent).ok();
+            return;
+        }
+        let result = attack.write_end_of_run(false).await;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.is_ok(), "{:?}", result);
+        assert!(locked.join(REPORT_JSON).is_file());
+        assert!(!parent.join("run-1").exists());
+        for name in ["run-2", "run-3"] {
+            assert!(parent.join(name).join(REPORT_JSON).is_file(), "{}", name);
+        }
+        std::fs::remove_dir_all(&parent).ok();
+    }
+
+    #[test]
+    fn keep_runs_leaves_protected_folders_and_unknown_files() {
+        let parent = saved_runs("keep-protected");
+        let mut configuration = configuration(Some(&parent.join("run-3")));
+        configuration.keep_runs = Some(1);
+        std::fs::write(parent.join("run-0").join(RESERVED), "").unwrap();
+        std::fs::write(parent.join("run-1").join("keep.txt"), "keep").unwrap();
+        std::fs::create_dir(parent.join("no-report")).unwrap();
+        std::fs::write(parent.join("no-report").join(REPORT_HTML), "keep").unwrap();
+        write_saved_run(&parent.join("not a run"), "2026-10-21T10:00:00Z");
+        #[cfg(unix)]
+        let outside = {
+            let outside = temp_dir("keep-protected-outside");
+            write_saved_run(&outside.join("real"), "2026-10-21T10:00:00Z");
+            std::os::unix::fs::symlink(outside.join("real"), parent.join("linked")).unwrap();
+            outside
+        };
+
+        prune_saved_runs(&parent_folder(&configuration), 1);
+
+        assert!(parent.join("run-0").join(REPORT_JSON).is_file());
+        assert!(parent.join("run-0").join(RESERVED).is_file());
+        assert!(!parent.join("run-1").join(REPORT_JSON).exists());
+        assert_eq!(
+            std::fs::read_to_string(parent.join("run-1").join("keep.txt")).unwrap(),
+            "keep"
+        );
+        assert!(!parent.join("run-2").exists());
+        assert!(parent.join("run-3").join(REPORT_JSON).is_file());
+        assert!(parent.join("no-report").join(REPORT_HTML).is_file());
+        assert!(parent.join("not a run").join(REPORT_JSON).is_file());
+        #[cfg(unix)]
+        {
+            assert!(parent
+                .join("linked")
+                .symlink_metadata()
+                .unwrap()
+                .is_symlink());
+            assert!(outside.join("real").join(REPORT_JSON).is_file());
+            std::fs::remove_dir_all(&outside).ok();
+        }
+        std::fs::remove_dir_all(&parent).ok();
+    }
+
+    #[tokio::test]
+    async fn keep_runs_unset_or_zero_deletes_nothing() {
+        for (name, keep) in [("keep-unset", None), ("keep-zero", Some(0))] {
+            let parent = saved_runs(name);
+            ending_run(&parent, keep)
+                .write_end_of_run(false)
+                .await
+                .unwrap();
+            for index in 0..4 {
+                assert!(parent
+                    .join(format!("run-{index}"))
+                    .join(REPORT_JSON)
+                    .is_file());
+            }
+            std::fs::remove_dir_all(&parent).ok();
+        }
     }
 
     /// A report whose `started` parses is listed, and sorted by it, even when

@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.20.0-dev
+ - [#870](https://github.com/tag1consulting/goose/pull/870) new `--keep-runs N` and `GooseDefault::KeepRuns`, off by default: after a run is saved, keep only the newest N saved runs in its parent folder, counting every saved run there; unset or 0 keeps everything, and older runs are deleted with the same rules and file list as dashboard Delete, with a failure logged as a warning rather than failing the run. Closes #733
  - [#872](https://github.com/tag1consulting/goose/pull/872) the Goose Book's Custom Options page shows how a transaction uses a load test's own option, and its examples not marked `ignore` compile as doc tests
  - [#868](https://github.com/tag1consulting/goose/pull/868) the Book's regex tip reads a quoted form value whole, where `value="a'b"` gave `a`, and its examples run as doc tests
  - [#871](https://github.com/tag1consulting/goose/pull/871) add a gRPC example that records unary and client streaming status codes and times an upload from its last chunk to the response (closes #9)
