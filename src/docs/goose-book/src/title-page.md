@@ -1,8 +1,14 @@
 <div class="gb">
 <section class="gb-band gb-band-navy gb-hero" id="what-is-goose">
 <div class="gb-inner">
-<div>
+<div class="gb-hero-brand">
+<!-- The Goose lockup, used as delivered (src/images/brand/). The hero is navy in both themes, so it
+     always takes the dark colorway. Keep it at least 372 px wide: the TAG1 mark inside it is then
+     75 px wide, the smallest the brand allows. -->
+<p class="gb-lockup"><img src="images/brand/Goose_DarkForkOrange_RGB.svg" alt="Goose, a Tag1 Innovation" width="601" height="299"></p>
 <h1 class="t1-eyebrow" id="the-goose-book" aria-label="The Goose Book, open source load testing in Rust">The Goose Book<span class="gb-eyebrow-more"><span class="gb-dot" aria-hidden="true"> · </span>open source load testing in Rust</span></h1>
+</div>
+<div class="gb-hero-text">
 <p class="gb-display">Have you ever been attacked by a goose?</p>
 <!-- The proof line quotes the benchmark in the latest Goose release post on the Tag1 blog.
      When a new post publishes new numbers, update the figures and the link together. -->
@@ -12,7 +18,6 @@
 <a class="gb-btn" href="./getting-started/overview.html"><span>Get started</span><span aria-hidden="true"></span></a>
 <a class="gb-link" href="./getting-started/upgrading.html">Upgrading From 0.18</a>
 </div>
-<p class="gb-credit">Goose, a <svg viewBox="0 0 288 80" class="gb-tag1" role="img" aria-label="Tag1" focusable="false"><polygon points="4.5,18.8 26.3,18.8 26.3,74.4 52.2,74.4 56.5,60.2 42.7,60.2 42.7,18.8 64,18.8 64,5.2 4.5,5.2"/><polygon points="67.3,74.5 84.2,74.5 103.7,5.2 86.8,5.2"/><polygon points="104.9,5.2 124.2,74.5 141.1,74.5 121.9,5.2"/><polygon points="261.4,60.8 261.4,5.2 235.4,5.2 231.2,19.4 245,19.4 245,60.8 223.7,60.8 223.7,74.4 283.2,74.4 283.2,60.8"/><path d="M185.7,48.6H200v9.7c-4.6,2.3-9.7,3.3-14.8,3.1c-14.4,0-22.6-9.3-22.6-22.3c0-12.2,7.5-21.4,19.5-21.5c5.1-0.3,10.1,1.5,13.9,4.9l6-14.8c-6.1-3.3-13-4.9-19.9-4.7c-21.4,0-36.4,15.1-36.4,36.2c0,22.1,15.3,36.7,39.2,36.7c16.7,0,27.4-6.4,31.3-9.9V34.9h-24.8L185.7,48.6z"/></svg> Innovation</p>
 </div>
 <figure class="gb-shot gb-hero-shot">
 <div class="gb-window t1-frame"><div class="gb-window-bar" aria-hidden="true"><span>Goose Dashboard</span><span>127.0.0.1:5118</span></div><a class="gb-shot-link" href="title-dashboard.png" aria-describedby="gb-shot-full"><img src="title-dashboard.png" alt="The Goose live dashboard about 150 seconds into a load test of 50 users against the Drupal Umami demo site: the KPI row with 50 of 50 users, requests per second, no failures, and the p95 and average response times; the requests per second chart, which climbs during the ramp up and then levels off; the active users chart, which ramps to 50 in 50 seconds and holds; and the response time heatmap with its p50, p95 and p99 lines" width="2368" height="1774"></a><span hidden id="gb-shot-full">Opens the full size image</span></div>

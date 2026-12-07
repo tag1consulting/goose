@@ -110,6 +110,31 @@ problems. Each failed attempt's folder is kept as `.work/runs/<run>.attempt-<n>`
 `goose.log` says which requests failed, until the next pass of that run. A run that still has
 failed requests on its last attempt stays in `.work/runs/<run>`, and the pass stops there.
 
+## Checking the brand
+
+`brand-check.mjs` checks the Goose lockup in a built Book, in Chromium, light and dark. It
+fails, naming each problem, when:
+
+- the sidebar or the end of a docs page shows no brand, at any width from a 320px phone to a
+  wide screen, or with the sidebar dragged narrow;
+- the lockup or word mark is clipped, or wider than its column;
+- the whole lockup shows with its TAG1 mark under 75px wide (the word mark alone should show
+  there instead);
+- the sidebar and page end brands have no accessible name, or the title page lockup has lost its
+  alt text;
+- the title page hero prints with more padding than the other bands, or prints the dark lockup;
+- the favicon does not load, or the social preview is not a 1200x630 image in the build.
+
+Run it after any change to `theme/custom.css`, the title page hero or `src/images/brand/`:
+
+```bash
+mdbook build                       # in src/docs/goose-book, writes book/
+cd shots && npm ci && npx playwright install chromium
+npm run brand-check                # or: node brand-check.mjs <built book folder>
+```
+
+CI does not run it.
+
 ## The manifest
 
 ```json
