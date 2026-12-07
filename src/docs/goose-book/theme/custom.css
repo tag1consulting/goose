@@ -4,8 +4,16 @@
    Brand: Poppins type; Merge Request Navy, Node Jade, Fork Orange Red,
    Bus Factor Blue, Copyleft Purple, plus the tag1.com web palette
    (cream, turquoise, green). Square corners, no shadows, thin frames
-   with small square corner marks. Goose has no logo of its own: it is
-   "Goose, a Tag1 Innovation", with the Tag1 wordmark as designed. */
+   with small square corner marks.
+
+   The brand is the "Goose, a Tag1 Innovation" lockup in src/images/brand/,
+   used as delivered and only ever scaled: Goose_Light_RGB.svg on light
+   surfaces, Goose_DarkForkOrange_RGB.svg on navy. The TAG1 mark inside it
+   is 20.28% of the file's width, so the lockup is never drawn under 372px
+   wide (the mark then measures 75px). Its artwork sits inside built-in
+   clear space: 8.82% of the width on the left and right, 8.44% above and
+   8.79% below; the --lockup-* tokens hold those ratios, so a lockup can be
+   aligned on its artwork rather than on its clear space. */
 
 /* ---------- Fonts (Poppins, SIL OFL, latin subset in src/fonts) ---------- */
 
@@ -32,10 +40,19 @@
   --t1-dark-grey: #707070;
   --t1-lightest-grey: #F5F5F5;
 
-  --sidebar-target-width: 290px;
+  --sidebar-target-width: 340px;  /* room for the lockup: see the sidebar rules below */
   --content-max-width: 800px;
   --menu-bar-height: 56px;
   --mono-font: "Source Code Pro", ui-monospace, Menlo, Consolas, monospace;
+
+  /* Lockup geometry, as fractions of the file's width (viewBox 601.2 x 299) */
+  --lockup-ratio: 0.49734;     /* height / width */
+  --lockup-left: 0.08816;      /* clear space left of the artwork */
+  --lockup-top: 0.08443;       /* clear space above the word mark */
+  --lockup-art-w: 0.82372;     /* artwork width */
+  --lockup-art-h: 0.32500;     /* artwork height, word mark top to endorsement baseline */
+  --lockup-light: url("../images/brand/Goose_Light_RGB.svg");
+  --lockup-dark: url("../images/brand/Goose_DarkForkOrange_RGB.svg");
 }
 
 /* Light (also used for mdBook's "rust" theme) */
@@ -496,7 +513,7 @@ html:not(.navy):not(.coal):not(.ayu) .gb-band-cream .gb-post strong { color: var
 .gb-cta-side { display: grid; gap: 2rem; justify-items: end; }
 .gb-cta .gb-actions { justify-content: flex-end; }
 
-/* ---------- Goose: hero display line, proof line, credit and screenshot ---------- */
+/* ---------- Goose: hero display line, proof line and screenshot ---------- */
 .gb .gb-display {
   color: var(--t1-orange);
   font-size: clamp(3.4rem, 4.8vw, 5.4rem);
@@ -510,13 +527,11 @@ html:not(.navy):not(.coal):not(.ayu) .gb-band-cream .gb-post strong { color: var
 .gb-lede a:is(:link, :visited) { text-decoration: underline; text-decoration-color: var(--t1-turquoise); text-underline-offset: 0.2em; }
 .gb-hero a.gb-link:is(:link, :visited) { color: #FFFFFF; }
 .gb-hero a.gb-link:hover { text-decoration-color: currentColor; }
-.gb-tag1 { height: 1.25em; width: auto; fill: currentColor; position: relative; top: -0.04em; }
 .gb-eyebrow-more { color: var(--b-muted); }
 .gb .gb-proof { text-wrap: pretty; font-size: 1.95rem; line-height: 1.55; max-width: 34em; margin: 0 0 2rem; }
 .gb-proof strong { color: var(--t1-green); font-weight: 600; }
 .gb-proof a:is(:link, :visited) { text-decoration: underline; text-decoration-color: var(--t1-turquoise); text-underline-offset: 0.2em; }
 .gb-hero .gb-lede { font-size: 1.65rem; color: var(--b-muted); max-width: 36em; margin: 0 0 3.2rem; text-wrap: pretty; }
-.gb-credit { display: flex; align-items: center; flex-wrap: wrap; gap: 0.6rem; margin: 3.2rem 0 0; color: #FFFFFF; font-size: 1.5rem; font-weight: 500; }
 .gb-hero-shot .gb-window { color: var(--t1-turquoise); border-color: rgba(209, 234, 241, 0.45); }
 .gb-hero-shot .gb-window-bar { background: var(--t1-navy-deep); border-bottom: 1px solid rgba(209, 234, 241, 0.3); }
 .gb a.gb-shot-link { display: block; cursor: zoom-in; }
@@ -536,7 +551,6 @@ html:not(.navy):not(.coal):not(.ayu) .gb-band-cream .gb-post strong { color: var
 @media (min-width: 961px) and (max-width: 1100px) {
   .gb-hero { padding-block-start: 5.6rem; }
   .gb .gb-display { margin-bottom: 2rem; }
-  .gb-credit { margin-top: 2.4rem; }
 }
 @media (max-width: 960px) {
   .gb-hero-shot, .gb-cmd pre { max-width: 760px; }
@@ -622,7 +636,7 @@ html:is(.navy, .coal, .ayu) .content .gb-cmd pre mark, html:is(.navy, .coal, .ay
 .content .gb mark { margin-inline: 0; padding-inline: 0.1em; }
 html:is(.navy, .coal, .ayu) .content .gb mark { color: #FFFFFF; }
 html:not(.navy):not(.coal):not(.ayu) .content .gb .gb-display mark { color: var(--t1-navy); }
-.content .gb :is(.gb-credit, .gb-btn) mark { background: none !important; color: inherit !important; }
+.content .gb .gb-btn mark { background: none !important; color: inherit !important; }
 .content em code { font-style: normal; }
 ul#mdbook-searchresults { padding-inline-start: 0; }
 #mdbook-help-popup h2 { line-height: 1.3; }
@@ -792,3 +806,124 @@ html:is(.navy, .coal, .ayu) .content .checkbox-img:checked ~ .img-wrapper { back
 html:not(.js) .content pre > code { display: block; overflow-x: auto; background: var(--panel); }
 .gb-foot a:hover { color: var(--fg); }
 html:not(.navy):not(.coal):not(.ayu) .content main .gb-band-blue a:where(:not(.gb-btn, .gb-link)):hover { text-decoration-thickness: 2px; text-decoration-color: var(--t1-navy); }
+
+/* ===================================================================
+   The Goose lockup ("Goose, a Tag1 Innovation")
+   =================================================================== */
+
+/* Title page: the hero's brand moment. The image keeps its clear space;
+   negative margins align the artwork's left edge and word mark top with
+   the text column, so the clear space falls in the band's padding. */
+.gb-hero .gb-lockup { --lw: clamp(372px, 31vw, 440px); margin: 0; line-height: 0; flex: none; }
+.gb-hero .gb-lockup img {
+  display: block;
+  width: var(--lw);
+  max-width: none;
+  height: auto;
+  aspect-ratio: 601.2 / 299;
+  margin-inline-start: calc(var(--lw) * var(--lockup-left) * -1);
+  margin-block: calc(var(--lw) * var(--lockup-top) * -1) calc(var(--lw) * 0.0879 * -1);
+}
+/* Brand row: the lockup, and the eyebrow on the baseline of its endorsement line */
+.gb-hero { padding-block: 5.6rem 7.2rem; }
+.gb-hero .gb-inner { grid-template-areas: "brand brand" "text shot"; row-gap: 4.8rem; align-items: start; }
+.gb-hero-brand { grid-area: brand; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 2.4rem 5.6rem; padding-block-end: 4rem; border-block-end: 1px solid rgba(209, 234, 241, 0.22); }
+.gb-hero-brand .t1-eyebrow, .content .gb-hero-brand .t1-eyebrow { margin: 0; line-height: 1.2; text-align: end; }
+.gb-hero-text { grid-area: text; }
+.gb-hero-shot { grid-area: shot; }
+.gb .gb-hero .gb-display { font-size: clamp(3.2rem, 3.7vw, 4.6rem); margin-bottom: 2rem; }
+@media (max-width: 960px) {
+  .gb-hero .gb-inner { grid-template-areas: "brand" "text" "shot"; row-gap: 4rem; }
+  .gb-hero-brand { flex-direction: column; align-items: flex-start; padding-block-end: 3.2rem; }
+  .gb-hero-brand .t1-eyebrow, .content .gb-hero-brand .t1-eyebrow { text-align: start; }
+}
+
+/* Sidebar: the dark lockup heads the table of contents on every docs page.
+   The sidebar is navy in both themes. A 376px lockup puts its 310px of
+   artwork in the scrollbox and its TAG1 mark at 76px; a sidebar dragged
+   narrower than that drops the lockup rather than shrink it under 75px. */
+/* mdBook caps the sidebar at 80vw; on a phone that leaves too little room
+   for the lockup, so let the overlay sidebar take 88vw there. */
+@media (max-width: 480px) {
+  :root { --sidebar-width: min(var(--sidebar-target-width), 88vw); }
+  .sidebar .sidebar-scrollbox { padding-inline: 1.2rem; }
+}
+.sidebar .sidebar-scrollbox { container-type: inline-size; container-name: toc; }
+.sidebar .sidebar-scrollbox::before {
+  --lw: 376px;
+  content: "";
+  display: block;
+  width: calc(var(--lw) * var(--lockup-art-w));
+  height: calc(var(--lw) * var(--lockup-art-h));
+  margin: 1.6rem 0 3.2rem;
+  background: var(--lockup-dark) no-repeat;
+  background-size: var(--lw) auto;
+  background-position: calc(var(--lw) * var(--lockup-left) * -1) calc(var(--lw) * var(--lockup-top) * -1);
+}
+@container toc (max-width: 309px) {
+  .sidebar .sidebar-scrollbox::before { display: none; }
+}
+
+/* Every docs page ends on the lockup, in the colorway of the theme:
+   navy and Fork Orange on white, white and Fork Orange on navy. */
+html:not(:has(main > .gb:only-child)) .content main::after {
+  --lw: 376px;
+  content: "";
+  display: block;
+  width: calc(var(--lw) * var(--lockup-art-w));
+  max-width: 100%;
+  height: calc(var(--lw) * var(--lockup-art-h));
+  margin-block-start: 8rem;
+  background: var(--lockup-light) no-repeat;
+  background-size: var(--lw) auto;
+  background-position: calc(var(--lw) * var(--lockup-left) * -1) calc(var(--lw) * var(--lockup-top) * -1);
+}
+html:is(.navy, .coal, .ayu):not(:has(main > .gb:only-child)) .content main::after { background-image: var(--lockup-dark); }
+@media (forced-colors: active) {
+  .sidebar .sidebar-scrollbox::before, .content main::after { forced-color-adjust: none; }
+}
+
+/* ===================================================================
+   Screenshots in the docs: a matted frame, so the dashboard's light
+   pages sit on white and on navy alike, and a caption tied to the image
+   ================================================================ */
+html.light, html.rust, html:not(.js) { --shot-border: #BBD5DF; --shot-mat: #EEF5F8; --caption-rule: var(--t1-orange); }
+html.navy, html.coal, html.ayu { --shot-border: #2C4C66; --shot-mat: #0F3350; --caption-rule: var(--t1-orange); }
+
+.content main > img,
+.content main > :not(.gb) img:not(.img-wrapper > img) {
+  box-sizing: content-box;
+  max-width: calc(100% - 1.6rem - 2px);
+  height: auto;
+  padding: 0.8rem;
+  background: var(--shot-mat);
+  border: 1px solid var(--shot-border);
+}
+.content main > img { display: block; margin-block: 2.4rem; }
+.content main > p:has(> .checkbox-label) { margin-block: 2.4rem; }
+.content main > p:has(> .checkbox-label) + p:has(> em:only-child) { margin-block-start: -1.2rem; }
+.content .checkbox-label:hover > img { border-color: var(--links); }
+
+/* The italic line under a screenshot is its caption */
+.content main > :is(p:has(> .checkbox-label), img) + p:has(> em:only-child) {
+  font-size: 1.4rem;
+  line-height: 1.6;
+  color: var(--muted);
+  padding-inline-start: 1.2rem;
+  border-inline-start: 2px solid var(--caption-rule);
+  margin-block-end: 3.2rem;
+}
+.content main > :is(p:has(> .checkbox-label), img) + p:has(> em:only-child) > em { font-style: normal; }
+.content main > img + p:has(> em:only-child) { margin-block-start: -1.2rem; }
+
+@media print {
+  .content main::after, .sidebar .sidebar-scrollbox::before { display: none !important; }
+  .content main > img, .content main > :not(.gb) img:not(.img-wrapper > img) { background: none; padding: 0; border-color: #D1EAF1; max-width: 100%; }
+  /* The hero prints on white paper: swap in the light colorway */
+  .gb-hero .gb-lockup img { content: var(--lockup-light); }
+  .gb-hero-brand { border-color: #BDC2C2; }
+}
+@media (max-width: 600px) {
+  .gb-hero { padding-block: 4rem 5.6rem; }
+}
+.content main a:is(:hover, :focus-visible) > img { border-color: var(--links); }
