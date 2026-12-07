@@ -2,6 +2,7 @@
 
 ## 0.19.3-dev
 
+ - [#873](https://github.com/tag1consulting/goose/pull/873) the Goose Book carries the "Goose, a Tag1 Innovation" lockup: the title page hero opens on it in place of the small text credit, the sidebar heads every docs page with it, every docs page ends on it in the light or dark colorway, and the favicon and a new 1200x630 social preview show it on navy; docs screenshots sit in a matted frame with a caption tied to the image, in both themes
  - [#856](https://github.com/tag1consulting/goose/pull/856) `--throttle-requests` holds the rate asked: its wakes ran late, by about a millisecond in ten, and it drained a fixed number of tokens each wake, so it held about 10% under (1,000 asked held 894 a second); each wake now drains for the time since the last, making up a late tick, at most one (backported from commit 3dcc817e, the late tick catch up only)
  - [#856](https://github.com/tag1consulting/goose/pull/856) the Goose Book's Tips page has a new section, Compile regular expressions once: a `Regex` built inside a transaction is compiled again on every call, which on the Umami example was about half of Goose's CPU per request; it shows a `LazyLock` static, and, when the pattern is built from an argument, one regex per value kept in a map, with the value passed through `regex::escape`
  - [#836](https://github.com/tag1consulting/goose/pull/836) the `umami` and `drupal_memcache` examples compile each of their regexes once, instead of again on every page they parse
