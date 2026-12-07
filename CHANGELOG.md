@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.20.0-dev
+ - [#874](https://github.com/tag1consulting/goose/pull/874) the Goose Book carries the "Goose, a Tag1 Innovation" lockup: the title page hero opens on it in place of the small text credit, the sidebar heads every docs page with it and every docs page ends on it, in the light or dark colorway (the word mark alone where a column is too narrow for the whole lockup), the favicon shows the word mark on navy, and a new 1200x630 social preview shows the lockup on navy; docs screenshots sit in a matted frame with a caption tied to the image, in both themes
  - [#870](https://github.com/tag1consulting/goose/pull/870) new `--keep-runs N` and `GooseDefault::KeepRuns`, off by default: after a run is saved, keep only the newest N saved runs in its parent folder, counting every saved run there; unset or 0 keeps everything, and older runs are deleted with the same rules and file list as dashboard Delete, with a failure logged as a warning rather than failing the run. Closes #733
  - [#872](https://github.com/tag1consulting/goose/pull/872) the Goose Book's Custom Options page shows how a transaction uses a load test's own option, and its examples not marked `ignore` compile as doc tests
  - [#868](https://github.com/tag1consulting/goose/pull/868) the Book's regex tip reads a quoted form value whole, where `value="a'b"` gave `a`, and its examples run as doc tests

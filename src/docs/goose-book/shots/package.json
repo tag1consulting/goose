@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "shots": "node shots.mjs",
-    "list": "node shots.mjs --list"
+    "list": "node shots.mjs --list",
+    "brand-check": "node brand-check.mjs",
+    "test": "node --test serve.test.mjs"
   },
   "devDependencies": {
     "playwright": "1.64.0"
