@@ -9,10 +9,11 @@
    The brand is the "Goose, a Tag1 Innovation" lockup in src/images/brand/,
    used as delivered and only ever scaled: Goose_Light_RGB.svg on light
    surfaces, Goose_DarkForkOrange_RGB.svg on navy. The TAG1 mark inside it
-   is 20.28% of the file's width, so the lockup is never drawn under 372px
-   wide (the mark then measures 75px). Its artwork sits inside built-in
-   clear space: 8.82% of the width on the left and right, 8.44% above and
-   8.79% below; the --lockup-* tokens hold those ratios, so a lockup can be
+   is 20.28% of the file's width, so the whole lockup is never drawn under
+   372px wide (the mark then measures 75px); where that does not fit, the
+   word mark alone is shown instead. Its artwork sits inside built-in clear
+   space: 8.82% of the width on the left and right, 8.44% above and 8.73%
+   below; the --lockup-* tokens hold those ratios, so a lockup can be
    aligned on its artwork rather than on its clear space. */
 
 /* ---------- Fonts (Poppins, SIL OFL, latin subset in src/fonts) ---------- */
@@ -46,13 +47,15 @@
   --mono-font: "Source Code Pro", ui-monospace, Menlo, Consolas, monospace;
 
   /* Lockup geometry, as fractions of the file's width (viewBox 601.2 x 299) */
-  --lockup-ratio: 0.49734;     /* height / width */
   --lockup-left: 0.08816;      /* clear space left of the artwork */
   --lockup-top: 0.08443;       /* clear space above the word mark */
+  --lockup-bottom: 0.08726;    /* clear space below the endorsement */
   --lockup-art-w: 0.82372;     /* artwork width */
-  --lockup-art-h: 0.32500;     /* artwork height, word mark top to endorsement baseline */
+  --lockup-art-h: 0.32565;     /* artwork height, word mark top to endorsement bottom */
+  --lockup-word-h: 0.18352;    /* word mark height */
   --lockup-light: url("../images/brand/Goose_Light_RGB.svg");
   --lockup-dark: url("../images/brand/Goose_DarkForkOrange_RGB.svg");
+  --lockup-alt-img: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E");
 }
 
 /* Light (also used for mdBook's "rust" theme) */
@@ -822,7 +825,7 @@ html:not(.navy):not(.coal):not(.ayu) .content main .gb-band-blue a:where(:not(.g
   height: auto;
   aspect-ratio: 601.2 / 299;
   margin-inline-start: calc(var(--lw) * var(--lockup-left) * -1);
-  margin-block: calc(var(--lw) * var(--lockup-top) * -1) calc(var(--lw) * 0.0879 * -1);
+  margin-block: calc(var(--lw) * var(--lockup-top) * -1) calc(var(--lw) * var(--lockup-bottom) * -1);
 }
 /* Brand row: the lockup, and the eyebrow on the baseline of its endorsement line */
 .gb-hero { padding-block: 5.6rem 7.2rem; }
@@ -838,50 +841,55 @@ html:not(.navy):not(.coal):not(.ayu) .content main .gb-band-blue a:where(:not(.g
   .gb-hero-brand .t1-eyebrow, .content .gb-hero-brand .t1-eyebrow { text-align: start; }
 }
 
-/* Sidebar: the dark lockup heads the table of contents on every docs page.
-   The sidebar is navy in both themes. A 376px lockup puts its 310px of
-   artwork in the scrollbox and its TAG1 mark at 76px; a sidebar dragged
-   narrower than that drops the lockup rather than shrink it under 75px. */
-/* mdBook caps the sidebar at 80vw; on a phone that leaves too little room
-   for the lockup, so let the overlay sidebar take 88vw there. */
-@media (max-width: 480px) {
-  :root { --sidebar-width: min(var(--sidebar-target-width), 88vw); }
-  .sidebar .sidebar-scrollbox { padding-inline: 1.2rem; }
-}
-.sidebar .sidebar-scrollbox { container-type: inline-size; container-name: toc; }
-.sidebar .sidebar-scrollbox::before {
+/* Sidebar and page end: the lockup drawn as the background of a pseudo-element.
+   --lw is the width the whole file is scaled to; the box shows its artwork,
+   with the file's clear space falling outside it. At 376px the artwork is
+   310px wide and the TAG1 mark 76px. Where a column is narrower than 310px
+   the whole lockup would put the mark under 75px, so the box shows the word
+   mark alone instead, scaled to the column: the same file, unmodified, with
+   the box ending under the word mark. The content is a transparent 1px
+   image, so the box is exposed to assistive tech as an image with the
+   lockup's name; text content with alt text is not. */
+.sidebar .sidebar-scrollbox::before,
+html:not(:has(main > .gb:only-child)) .content main::after {
   --lw: 376px;
-  content: "";
+  content: var(--lockup-alt-img) / "Goose, a Tag1 Innovation";
   display: block;
+  font-size: 0;
+  line-height: 0;
   width: calc(var(--lw) * var(--lockup-art-w));
   height: calc(var(--lw) * var(--lockup-art-h));
-  margin: 1.6rem 0 3.2rem;
   background: var(--lockup-dark) no-repeat;
   background-size: var(--lw) auto;
   background-position: calc(var(--lw) * var(--lockup-left) * -1) calc(var(--lw) * var(--lockup-top) * -1);
 }
-@container toc (max-width: 309px) {
-  .sidebar .sidebar-scrollbox::before { display: none; }
+@container lockup (max-width: 309.99px) {
+  .sidebar .sidebar-scrollbox::before,
+  html:not(:has(main > .gb:only-child)) .content main::after {
+    --lw: calc(100cqi / var(--lockup-art-w));
+    content: var(--lockup-alt-img) / "Goose";
+    height: calc(var(--lw) * var(--lockup-word-h));
+  }
+}
+@media (forced-colors: active) {
+  .sidebar .sidebar-scrollbox::before, .content main::after { forced-color-adjust: none; }
+}
+
+/* The sidebar is navy in both themes, so it always takes the dark lockup.
+   It is 340px wide, room for the whole lockup; mdBook caps it at 80vw, so on
+   a phone let the overlay sidebar take 88vw to keep the whole lockup there. */
+.sidebar .sidebar-scrollbox { container: lockup / inline-size; }
+.sidebar .sidebar-scrollbox::before { margin: 1.6rem 0 3.2rem; }
+@media (max-width: 480px) {
+  :root { --sidebar-width: min(var(--sidebar-target-width), 88vw); }
+  .sidebar .sidebar-scrollbox { padding-inline: 1.2rem; }
 }
 
 /* Every docs page ends on the lockup, in the colorway of the theme:
    navy and Fork Orange on white, white and Fork Orange on navy. */
-html:not(:has(main > .gb:only-child)) .content main::after {
-  --lw: 376px;
-  content: "";
-  display: block;
-  width: calc(var(--lw) * var(--lockup-art-w));
-  max-width: 100%;
-  height: calc(var(--lw) * var(--lockup-art-h));
-  margin-block-start: 8rem;
-  background: var(--lockup-light) no-repeat;
-  background-size: var(--lw) auto;
-  background-position: calc(var(--lw) * var(--lockup-left) * -1) calc(var(--lw) * var(--lockup-top) * -1);
-}
+html:not(:has(main > .gb:only-child)) .content main { container: lockup / inline-size; }
+html:not(:has(main > .gb:only-child)) .content main::after { margin-block-start: 8rem; background-image: var(--lockup-light); }
 html:is(.navy, .coal, .ayu):not(:has(main > .gb:only-child)) .content main::after { background-image: var(--lockup-dark); }
-@media (forced-colors: active) {
-  .sidebar .sidebar-scrollbox::before, .content main::after { forced-color-adjust: none; }
-}
 
 /* ===================================================================
    Screenshots in the docs: a matted frame, so the dashboard's light
@@ -919,6 +927,7 @@ html.navy, html.coal, html.ayu { --shot-border: #2C4C66; --shot-mat: #0F3350; --
 @media print {
   .content main::after, .sidebar .sidebar-scrollbox::before { display: none !important; }
   .content main > img, .content main > :not(.gb) img:not(.img-wrapper > img) { background: none; padding: 0; border-color: #D1EAF1; max-width: 100%; }
+  .gb-hero { padding: 2rem 2px; }
   /* The hero prints on white paper: swap in the light colorway */
   .gb-hero .gb-lockup img { content: var(--lockup-light); }
   .gb-hero-brand { border-color: #BDC2C2; }
