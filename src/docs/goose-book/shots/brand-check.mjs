@@ -4,14 +4,15 @@
 // clipped, with the TAG1 mark at least 75px wide whenever the whole lockup
 // shows (the word mark alone where that does not fit); both have an
 // accessible name; the title page hero prints with the print padding; and the
-// favicon and social preview load.
+// favicon and social preview load. Every brand image must also decode, not
+// only be named in the CSS.
 //
 // usage: node brand-check.mjs [BOOK_DIR]   (default ../book, what `mdbook build` writes)
 import fs from "node:fs";
-import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { serveBook } from "./serve.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(process.argv[2] || path.join(HERE, "../book"));
@@ -28,17 +29,7 @@ const ART_H = (246.54 - 50.76) / FILE_W;
 const WORD_H = (161.09 - 50.76) / FILE_W;      // the word mark alone
 const MIN_MARK = 75;
 
-const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".woff": "font/woff", ".woff2": "font/woff2", ".json": "application/json", ".txt": "text/plain" };
-const server = http.createServer((req, res) => {
-  let p = decodeURIComponent(new URL(req.url, "http://x").pathname);
-  if (p.endsWith("/")) p += "index.html";
-  const file = path.join(ROOT, p);
-  if (!file.startsWith(ROOT) || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
-  res.writeHead(200, { "Content-Type": TYPES[path.extname(file)] || "application/octet-stream" });
-  fs.createReadStream(file).pipe(res);
-});
-await new Promise((r) => server.listen(0, "127.0.0.1", r));
-const BASE = `http://127.0.0.1:${server.address().port}`;
+const { server, base: BASE } = await serveBook(ROOT);
 
 const failures = [];
 let checks = 0;
@@ -130,16 +121,48 @@ for (const theme of ["light", "navy"]) {
   await ctx.close();
 }
 
-// Print: the title page hero keeps the print padding, and prints the light lockup
-{
-  const { ctx, page } = await open({ theme: "navy", w: 900, h: 1200, path: "/", media: "print" });
+// Print: the title page hero keeps the print padding, and prints the light
+// lockup, on a wide page and on an A5 page (559px), where the narrow screen
+// rules also match
+for (const w of [900, 559]) {
+  const { ctx, page } = await open({ theme: "navy", w, h: 1200, path: "/", media: "print" });
   const r = await page.evaluate(() => {
     const hero = getComputedStyle(document.querySelector(".gb-hero"));
     const band = getComputedStyle(document.querySelector(".gb-band:not(.gb-hero)"));
     return { hero: [hero.paddingTop, hero.paddingBottom], band: [band.paddingTop, band.paddingBottom], img: getComputedStyle(document.querySelector(".gb-lockup img")).content };
   });
-  check(r.hero[0] === r.band[0] && r.hero[1] === r.band[1], `print: hero padding ${r.hero.join(" ")}, other bands ${r.band.join(" ")}`);
-  check(r.img.includes("Goose_Light_RGB.svg"), `print: hero lockup is not the light colorway (${r.img})`);
+  check(r.hero[0] === r.band[0] && r.hero[1] === r.band[1], `print at ${w}px: hero padding ${r.hero.join(" ")}, other bands ${r.band.join(" ")}`);
+  check(r.img.includes("Goose_Light_RGB.svg"), `print at ${w}px: hero lockup is not the light colorway (${r.img})`);
+  await ctx.close();
+}
+
+// Every lockup image the theme draws decodes: the sidebar and page end
+// backgrounds in both themes, and the title page hero
+async function decodes(page, url) {
+  return page.evaluate(async (url) => {
+    const img = new Image();
+    img.src = url;
+    try {
+      await img.decode();
+    } catch {
+      return { ok: false };
+    }
+    return { ok: img.naturalWidth > 0 && img.naturalHeight > 0, w: img.naturalWidth, h: img.naturalHeight };
+  }, url);
+}
+const urlOf = (bg) => bg.match(/url\("?([^")]+)"?\)/)?.[1];
+for (const theme of ["light", "navy"]) {
+  const { ctx, page } = await open({ theme, w: 1440, h: 900, path: "/controller/dashboard.html", sidebar: true });
+  for (const [label, selector, pseudo] of [["sidebar", ".sidebar .sidebar-scrollbox", "::before"], ["page end", ".content main", "::after"]]) {
+    const url = urlOf((await measure(page, selector, pseudo)).image);
+    check(url && (await decodes(page, url)).ok, `${theme} ${label}: lockup ${url} does not load`);
+  }
+  await ctx.close();
+}
+{
+  const { ctx, page } = await open({ theme: "light", w: 1440, h: 900, path: "/" });
+  const ok = await page.locator(".gb-lockup img").evaluate((img) => img.complete && img.naturalWidth > 0);
+  check(ok, "title page: hero lockup does not load");
   await ctx.close();
 }
 
@@ -155,8 +178,9 @@ for (const theme of ["light", "navy"]) {
   const ogFile = og && path.join(ROOT, og);
   check(ogFile && fs.existsSync(ogFile), `og:image ${head.og} is not in the build`);
   if (ogFile && fs.existsSync(ogFile)) {
-    const b = fs.readFileSync(ogFile);
-    check(b.readUInt32BE(16) === 1200 && b.readUInt32BE(20) === 630, `og:image is ${b.readUInt32BE(16)}x${b.readUInt32BE(20)}, not 1200x630`);
+    // Served from this build, decoded by Chromium: a truncated or corrupt file fails
+    const m = await decodes(page, BASE + og);
+    check(m.ok && m.w === 1200 && m.h === 630, `og:image does not decode as a 1200x630 image (${m.ok ? `${m.w}x${m.h}` : "no image"})`);
   }
   await ctx.close();
 }
