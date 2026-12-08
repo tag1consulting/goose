@@ -54,8 +54,6 @@
   --lockup-art-h: 0.32565;     /* artwork height, word mark top to endorsement bottom */
   --lockup-word-h: 0.18352;    /* word mark height */
   --lockup-light: url("../images/brand/Goose_Light_RGB.svg");
-  --lockup-dark: url("../images/brand/Goose_DarkForkOrange_RGB.svg");
-  --lockup-alt-img: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E");
 }
 
 /* Light (also used for mdBook's "rust" theme) */
@@ -297,7 +295,7 @@ body { background: var(--bg); color: var(--fg); font-size: 1.6rem; line-height: 
 .content main a:focus-visible, .chapter li a:focus-visible { outline-offset: 2px; }
 
 /* ===================================================================
-   Landing page (title-page.md)
+   Landing page (index.md, the home page)
 
    Everything is scoped under .gb. The page-level rules use
    html:has(main > .gb:only-child): on the real landing the .gb wrapper
@@ -394,7 +392,7 @@ html:is(.navy, .coal, .ayu) .gb-band-cream { --b-card-bg: #0A253B; }
 html:not(.navy):not(.coal):not(.ayu) .content main .gb-band-blue a:focus-visible { outline-color: var(--t1-navy); }
 
 /* ---------- Hero ---------- */
-.gb-hero { padding-block: 5.6rem 7.2rem; }
+.gb-hero { padding-block: 4rem 6.4rem; }
 .gb-hero .gb-inner {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -704,7 +702,7 @@ html:is(.navy, .coal, .ayu) .gb-foot { background: var(--t1-navy-deep); }
   html:has(main > .gb:only-child) #mdbook-search-wrapper { padding-inline: 1.6rem; max-width: calc(1120px + 3.2rem); }
   #mdbook-help-popup { padding: 1.6rem 2rem; }
   .gb-band { padding: 5.6rem 1.6rem; }
-  .gb-hero { padding-block: 4rem 5.6rem; }
+  .gb-hero { padding-block: 3.2rem 5.6rem; }
   .gb-foot { padding-inline: 1.6rem; }
   .gb-works, .gb-cta { padding: 4rem 2.4rem; }
   .gb-card { padding: 2.4rem 2rem; }
@@ -810,81 +808,76 @@ html:not(.navy):not(.coal):not(.ayu) .content main .gb-band-blue a:where(:not(.g
    The Goose lockup ("Goose, a Tag1 Innovation")
    =================================================================== */
 
-/* Title page: the hero's brand moment. The image keeps its clear space;
-   negative margins align the artwork's left edge and word mark top with
-   the text column, so the clear space falls in the band's padding. */
-.gb-hero .gb-lockup { --lw: clamp(372px, 31vw, 440px); margin: 0; line-height: 0; flex: none; }
-.gb-hero .gb-lockup img {
+/* Every lockup is a link to the top of the home page: the hero's, in
+   index.md, and the sidebar's, which theme/head.hbs adds where toc.js
+   builds the sidebar. The link box is the artwork alone; the image keeps
+   its clear space, which the negative margins move outside the box, so
+   the artwork aligns with the column and the focus ring fits the artwork.
+   --lw is the width the whole file is drawn at: 372px, the smallest the
+   brand allows, where the TAG1 mark is 75px and the artwork 306.4px. */
+.gb-lockup-link {
+  --lw: 372px;
+  display: block;
+  width: calc(var(--lw) * var(--lockup-art-w));
+  height: calc(var(--lw) * var(--lockup-art-h));
+  overflow: hidden;
+  line-height: 0;
+  cursor: pointer;
+}
+.gb-lockup-link img {
   display: block;
   width: var(--lw);
   max-width: none;
   height: auto;
   aspect-ratio: 601.2 / 299;
-  margin-inline-start: calc(var(--lw) * var(--lockup-left) * -1);
-  margin-block: calc(var(--lw) * var(--lockup-top) * -1) calc(var(--lw) * var(--lockup-bottom) * -1);
+  margin: calc(var(--lw) * var(--lockup-top) * -1) 0 0 calc(var(--lw) * var(--lockup-left) * -1);
+  padding: 0;
+  border: 0;
+  background: none;
 }
-/* Brand row: the lockup, and the eyebrow on the baseline of its endorsement line */
-.gb-hero .gb-inner { grid-template-areas: "brand brand" "text shot"; row-gap: 4.8rem; align-items: start; }
-.gb-hero-brand { grid-area: brand; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 2.4rem 5.6rem; padding-block-end: 4rem; border-block-end: 1px solid rgba(209, 234, 241, 0.22); }
-.gb-hero-brand .t1-eyebrow, .content .gb-hero-brand .t1-eyebrow { margin: 0; line-height: 1.2; text-align: end; }
-.gb-hero-text { grid-area: text; }
-.gb-hero-shot { grid-area: shot; }
-.gb .gb-hero .gb-display { font-size: clamp(3.2rem, 3.7vw, 4.6rem); margin-bottom: 2rem; }
-@media (max-width: 960px) {
-  .gb-hero .gb-inner { grid-template-areas: "brand" "text" "shot"; row-gap: 4rem; }
-  .gb-hero-brand { flex-direction: column; align-items: flex-start; padding-block-end: 3.2rem; }
-  .gb-hero-brand .t1-eyebrow, .content .gb-hero-brand .t1-eyebrow { text-align: start; }
-}
+.gb-lockup-link:focus-visible,
+.content main .gb a.gb-lockup-link:focus-visible { outline: 2px solid var(--t1-orange); outline-offset: 4px; }
 
-/* Sidebar and page end: the lockup drawn as the background of a pseudo-element.
-   --lw is the width the whole file is scaled to; the box shows its artwork,
-   with the file's clear space falling outside it. At 376px the artwork is
-   310px wide and the TAG1 mark 76px. Where a column is narrower than 310px
-   the whole lockup would put the mark under 75px, so the box shows the word
-   mark alone instead, scaled to the column: the same file, unmodified, with
-   the box ending under the word mark. The content is a transparent 1px
-   image, so the box is exposed to assistive tech as an image with the
-   lockup's name; text content with alt text is not. */
-.sidebar .sidebar-scrollbox::before,
-html:not(:has(main > .gb:only-child)) .content main::after {
-  --lw: 376px;
-  content: var(--lockup-alt-img) / "Goose, a Tag1 Innovation";
-  display: block;
-  font-size: 0;
-  line-height: 0;
-  width: calc(var(--lw) * var(--lockup-art-w));
-  height: calc(var(--lw) * var(--lockup-art-h));
-  background: var(--lockup-dark) no-repeat;
-  background-size: var(--lw) auto;
-  background-position: calc(var(--lw) * var(--lockup-left) * -1) calc(var(--lw) * var(--lockup-top) * -1);
-}
-@container lockup (max-width: 309.99px) {
-  .sidebar .sidebar-scrollbox::before,
-  html:not(:has(main > .gb:only-child)) .content main::after {
+/* Where a column is narrower than the artwork, the whole lockup would put the
+   TAG1 mark under 75px, so the link shows the word mark alone, scaled to the
+   column: the same file, unmodified, with the box ending under the word mark.
+   The sidebar and the hero's text column are both lockup containers. */
+@container lockup (width < 306.42px) {
+  .gb-lockup-link {
     --lw: calc(100cqi / var(--lockup-art-w));
-    content: var(--lockup-alt-img) / "Goose";
     height: calc(var(--lw) * var(--lockup-word-h));
   }
 }
-@media (forced-colors: active) {
-  .sidebar .sidebar-scrollbox::before, .content main::after { forced-color-adjust: none; }
-}
 
-/* The sidebar is navy in both themes, so it always takes the dark lockup.
-   It is 340px wide, room for the whole lockup; mdBook caps it at 80vw, so on
-   a phone let the overlay sidebar take 88vw to keep the whole lockup there. */
+/* Hero: the lockup heads the text column, above the eyebrow and the headline */
+.gb-hero-text { container: lockup / inline-size; }
+.gb-hero .gb-lockup { margin: 0 0 2.4rem; line-height: 0; }
+.gb-hero .t1-eyebrow, .content .gb-hero .t1-eyebrow { margin: 0 0 1.2rem; line-height: 1.4; }
+.gb .gb-hero .gb-display { font-size: clamp(3.2rem, 3.7vw, 4.6rem); margin-bottom: 2rem; }
+.gb .gb-hero .gb-proof { margin-bottom: 1.6rem; }
+.gb-hero .gb-lede { margin-bottom: 2.4rem; }
+
+/* Sidebar: the lockup heads the table of contents and scrolls with it. The
+   sidebar is navy in both themes, so it always takes the dark colorway. It
+   is 340px wide, room for the whole lockup; mdBook caps it at 80vw, so on a
+   phone let the overlay sidebar take 88vw to keep the whole lockup there. */
 .sidebar .sidebar-scrollbox { container: lockup / inline-size; }
-.sidebar .sidebar-scrollbox::before { margin: 1.6rem 0 3.2rem; }
+.sidebar .gb-lockup-link { margin: 0.4rem 0 2rem; }
 @media (max-width: 480px) {
   :root { --sidebar-width: min(var(--sidebar-target-width), 88vw); }
   .sidebar .sidebar-scrollbox { padding-inline: 1.2rem; }
 }
 
-/* Every docs page ends on the lockup, in the colorway of the theme:
-   navy and Fork Orange on white, white and Fork Orange on navy. */
-html:not(:has(main > .gb:only-child)) .content main { container: lockup / inline-size; }
-html:not(:has(main > .gb:only-child)) .content main::after { margin-block-start: 8rem; background-image: var(--lockup-light); }
-html:is(.navy, .coal, .ayu):not(:has(main > .gb:only-child)) .content main::after { background-image: var(--lockup-dark); }
+/* Docs pages end on one quiet credit line, which theme/head.hbs adds */
+.content main .gb-credit {
+  margin: 4.8rem 0 0;
+  padding-block-start: 1.2rem;
+  border-block-start: 1px solid var(--rule);
+  font-size: 1.3rem;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.content main .gb-credit a:is(:link, :visited) { color: inherit; }
 
 /* ===================================================================
    Screenshots in the docs: a matted frame, so the dashboard's light
@@ -920,11 +913,9 @@ html.navy, html.coal, html.ayu { --shot-border: #2C4C66; --shot-mat: #0F3350; --
 .content main > img + p:has(> em:only-child) { margin-block-start: -1.2rem; }
 
 @media print {
-  .content main::after, .sidebar .sidebar-scrollbox::before { display: none !important; }
   .content main > img, .content main > :not(.gb) img:not(.img-wrapper > img) { background: none; padding: 0; border-color: #D1EAF1; max-width: 100%; }
   .gb-hero { padding: 2rem 2px; }
   /* The hero prints on white paper: swap in the light colorway */
   .gb-hero .gb-lockup img { content: var(--lockup-light); }
-  .gb-hero-brand { border-color: #BDC2C2; }
 }
 .content main a:is(:hover, :focus-visible) > img { border-color: var(--links); }

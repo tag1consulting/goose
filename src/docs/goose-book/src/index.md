@@ -1,14 +1,12 @@
 <div class="gb">
 <section class="gb-band gb-band-navy gb-hero" id="what-is-goose">
 <div class="gb-inner">
-<div class="gb-hero-brand">
-<!-- The Goose lockup, used as delivered (src/images/brand/). The hero is navy in both themes, so it
-     always takes the dark colorway. Keep it at least 372 px wide: the TAG1 mark inside it is then
-     75 px wide, the smallest the brand allows. -->
-<p class="gb-lockup"><img src="images/brand/Goose_DarkForkOrange_RGB.svg" alt="Goose, a Tag1 Innovation" width="601" height="299"></p>
-<h1 class="t1-eyebrow" id="the-goose-book" aria-label="The Goose Book, open source load testing in Rust">The Goose Book<span class="gb-eyebrow-more"><span class="gb-dot" aria-hidden="true"> · </span>open source load testing in Rust</span></h1>
-</div>
 <div class="gb-hero-text">
+<!-- The Goose lockup, used as delivered (src/images/brand/), as a link to the top of the home page.
+     The hero is navy in both themes, so it always takes the dark colorway. It is drawn 372 px wide,
+     the smallest the brand allows: the TAG1 mark inside it is then 75 px wide. -->
+<p class="gb-lockup"><a class="gb-lockup-link" href="./"><img src="images/brand/Goose_DarkForkOrange_RGB.svg" alt="Goose, a Tag1 Innovation, home" width="601" height="299"></a></p>
+<h1 class="t1-eyebrow" id="the-goose-book" aria-label="The Goose Book, open source load testing in Rust">The Goose Book<span class="gb-eyebrow-more"><span class="gb-dot" aria-hidden="true"> · </span>open source load testing in Rust</span></h1>
 <p class="gb-display">Have you ever been attacked by a goose?</p>
 <!-- The proof line quotes the benchmark in the latest Goose release post on the Tag1 blog.
      When a new post publishes new numbers, update the figures and the link together. -->
