@@ -4,7 +4,7 @@
         <!-- Book generated using mdBook -->
         <meta charset="UTF-8">
         <title>What Is Goose? - The Goose Book</title>
-        <link rel="canonical" href="https://www.goose.rs/title-page.html">
+        <link rel="canonical" href="https://www.goose.rs/">
 
 
         <!-- Custom HTML head -->
@@ -32,6 +32,65 @@
         <meta name="twitter:card" content="summary_large_image">
         <meta name="twitter:image" content="https://www.goose.rs/images/brand/goose-social.png">
         <meta name="twitter:image:alt" content="Goose, a Tag1 Innovation">
+        <!-- The Goose lockup at the top of the sidebar, as a link to the top of the home page, and the
+             credit line at the end of each docs page (theme/custom.css styles both); links to index.html
+             go to the site root.
+             mdBook's toc.js fills the sidebar while the page is parsed and scrolls it to the current
+             chapter; once the page is parsed, before it is first drawn, this script puts the lockup in
+             above the table of contents and keeps that chapter where it was. With JavaScript off none of
+             this runs: the sidebar is mdBook's toc.html frame, without the lockup, and pages end without
+             the credit line. -->
+        <script>
+        (function () {
+            var root = "" || "./";
+            var file = location.protocol === "file:";
+            if (file) {
+                root += "index.html";
+            }
+            var lockup = '<a class="gb-lockup-link" href="' + root + '"><img src="images/brand/Goose_DarkForkOrange_RGB.svg" alt="Goose, a Tag1 Innovation, home" width="601" height="299"></a>';
+            function addLockup(box) {
+                var first = box.firstElementChild;
+                // A sidebar at its top needs no correction, and no layout read
+                if (!first || box.scrollTop === 0) {
+                    box.insertAdjacentHTML("afterbegin", lockup);
+                    return;
+                }
+                var before = first.getBoundingClientRect().top;
+                box.insertAdjacentHTML("afterbegin", lockup);
+                // A browser with scroll anchoring keeps the list in place by itself; without it, the
+                // list moves down by the lockup's height, so scroll it back up.
+                var moved = first.getBoundingClientRect().top - before;
+                if (moved) {
+                    box.scrollTop += moved;
+                }
+            }
+            document.addEventListener("DOMContentLoaded", function () {
+                var box = document.querySelector("mdbook-sidebar-scrollbox");
+                if (box && !box.querySelector(":scope > .gb-lockup-link")) {
+                    addLockup(box);
+                }
+                if (file) {
+                    // Read from disk, "./" opens the folder: the hero lockup goes to index.html instead
+                    document.querySelectorAll(".gb-hero .gb-lockup-link").forEach(function (a) {
+                        a.setAttribute("href", root);
+                    });
+                } else {
+                    // The home page's one URL is the site root: point mdBook's links to index.html (the
+                    // first chapter in the sidebar, Previous on the second chapter) there too.
+                    var index = new URL("index.html", location.href).href;
+                    document.querySelectorAll("a[href$='index.html']").forEach(function (a) {
+                        if (a.href === index) {
+                            a.setAttribute("href", root);
+                        }
+                    });
+                }
+                var main = document.querySelector(".content main");
+                if (main && !document.querySelector("main > .gb:only-child")) {
+                    main.insertAdjacentHTML("beforeend", '<p class="gb-credit">Goose, a <a href="https://www.tag1.com/">Tag1</a> Innovation</p>');
+                }
+            });
+        })();
+        </script>
 
         <meta name="description" content="Goose is a load testing tool written in Rust and inspired by Locust.">
         <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -53,7 +112,7 @@
         <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="ayu-highlight-3fdfc3ac.css">
 
         <!-- Custom theme stylesheets -->
-        <link rel="stylesheet" href="theme/custom-bf32f668.css">
+        <link rel="stylesheet" href="theme/custom-d225ad47.css">
 
 
         <!-- Provide site root and default themes to javascript -->
@@ -61,10 +120,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-694aa4c5.js";
+            window.path_to_searchindex_js = "searchindex-fa26824f.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-ac509b99.js"></script>
+        <script src="toc-c303c570.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -206,17 +265,14 @@
                         <div class="gb">
 <section class="gb-band gb-band-navy gb-hero" id="what-is-goose">
 <div class="gb-inner">
-<div class="gb-hero-brand">
-<!-- The Goose lockup, used as delivered (src/images/brand/). The hero is navy in both themes, so it
-     always takes the dark colorway. Keep it at least 372 px wide: the TAG1 mark inside it is then
-     75 px wide, the smallest the brand allows. -->
-<p class="gb-lockup"><img src="images/brand/Goose_DarkForkOrange_RGB.svg" alt="Goose, a Tag1 Innovation" width="601" height="299"></p>
+<div class="gb-hero-text">
+<!-- The Goose lockup, used as delivered (src/images/brand/), as a link to the top of the home page.
+     The hero is navy in both themes, so it always takes the dark colorway. It is drawn 372 px wide,
+     the smallest the brand allows: the TAG1 mark inside it is then 75 px wide. -->
+<p class="gb-lockup"><a class="gb-lockup-link" href="./"><img src="images/brand/Goose_DarkForkOrange_RGB.svg" alt="Goose, a Tag1 Innovation, home" width="601" height="299"></a></p>
 
 <h1 class="t1-eyebrow" id="the-goose-book" aria-label="The Goose Book, open source load testing in Rust">The Goose Book<span class="gb-eyebrow-more"><span class="gb-dot" aria-hidden="true"> · </span>open source load testing in Rust</span></h1>
 
-</div>
-
-<div class="gb-hero-text">
 <p class="gb-display">Have you ever been attacked by a goose?</p>
 
 <!-- The proof line quotes the benchmark in the latest Goose release post on the Tag1 blog.
