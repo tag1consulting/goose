@@ -115,17 +115,28 @@ failed requests on its last attempt stays in `.work/runs/<run>`, and the pass st
 `brand-check.mjs` checks the Goose lockup in a built Book, in Chromium, light and dark. It
 fails, naming each problem, when:
 
-- the sidebar or the end of a docs page shows no brand, at any width from a 320px phone to a
+- the title page hero or the sidebar lockup is not a link to the top of the home page named
+  "Goose, a Tag1 Innovation, home", with a pointer cursor, at any width from a 320px phone to a
   wide screen, or with the sidebar dragged narrow;
-- the lockup or word mark is clipped, or wider than its column;
+- a lockup or word mark is clipped, or wider than its column;
 - the whole lockup shows with its TAG1 mark under 75px wide (the word mark alone should show
-  there instead);
-- the sidebar and page end brands have no accessible name, or the title page lockup has lost its
-  alt text;
-- the title page hero prints with more padding than the other bands, or prints the dark lockup;
+  there instead), or the word mark shows alone where the whole lockup fits;
+- the hero lockup or its focus ring runs past the edge of the screen;
+- a lockup opened from disk (`file://`) leads to the Book's folder rather than its `index.html`;
+- a docs page still ends on a lockup, or does not end on the credit line, "Goose, a Tag1
+  Innovation", with Tag1 linking to tag1.com;
+- the hero's Get started button is hidden, or not wholly in the first screen at 1440x900 or
+  1280x800, with the sidebar closed or left open (the home page hides the sidebar);
+- Tab from the top of a docs page does not reach the sidebar lockup first, with a focus ring, or
+  Enter there does not land at the top of the home page;
+- a docs page links to `index.html` rather than the site root, `index.html` does not carry exactly
+  one canonical link, to `https://www.goose.rs/`, or `title-page.html` does not redirect to `/`;
+- the title page hero prints with more padding than the other bands (also at A5 width), prints
+  the dark lockup, or prints a URL after the lockup;
 - the favicon does not load, or the social preview is not a 1200x630 image in the build.
 
-Run it after any change to `theme/custom.css`, the title page hero or `src/images/brand/`:
+Run it after any change to `theme/custom.css`, `theme/head.hbs`, the title page hero or
+`src/images/brand/`:
 
 ```bash
 mdbook build                       # in src/docs/goose-book, writes book/
