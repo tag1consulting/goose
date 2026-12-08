@@ -1,6 +1,6 @@
 # The Goose Book
 
-[What Is Goose?](title-page.md)  
+[What Is Goose?](index.md)  
 [Requirements](requirements.md)  
 [Glossary](glossary.md)  
 
