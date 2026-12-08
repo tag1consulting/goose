@@ -114,6 +114,11 @@ for (const theme of ["light", "navy"]) {
   ]) {
     const { ctx, page } = await open({ theme, ...v, path: "/controller/dashboard.html", sidebar: true });
     verify(`${theme} sidebar at ${v.w}px${v.sidebarWidth ? `, dragged to ${v.sidebarWidth}px` : ""}`, await measure(page, ".sidebar .sidebar-scrollbox > .gb-lockup-link"), { wordAllowed: true });
+    // The image the sidebar lockup draws decodes, in each theme
+    if (v.w === 1440 && !v.sidebarWidth) {
+      const url = await page.evaluate(() => document.querySelector(".sidebar .gb-lockup-link img")?.currentSrc);
+      check(url && (await decodes(page, url)).ok, `${theme} sidebar: lockup ${url} does not load`);
+    }
     await ctx.close();
   }
   // End of a docs page, from a wide screen to a small phone: the credit line, no lockup
@@ -129,12 +134,17 @@ for (const theme of ["light", "navy"]) {
         credit: credit?.classList.contains("gb-credit") ? credit.textContent : null,
         link: credit?.querySelector("a")?.href,
         height: credit?.getBoundingClientRect().height,
+        shown: credit ? credit.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && credit.getBoundingClientRect().height > 0 : false,
+        // Lines the credit's text takes: the distinct tops of its text boxes
+        lines: credit ? (() => { const range = document.createRange(); range.selectNodeContents(credit); return new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top))).size; })() : 0,
       };
     });
     check((r.after[0] === "none" || r.after[0] === "normal") && r.after[1] === "none", `${theme} page end at ${w}px: main::after still draws ${r.after.join(" ")}`);
     check(r.brandImgs === 0, `${theme} page end at ${w}px: ${r.brandImgs} lockup images in the page`);
     check(r.credit === "Goose, a Tag1 Innovation", `${theme} page end at ${w}px: credit line is ${JSON.stringify(r.credit)}`);
     check(r.link === "https://www.tag1.com/", `${theme} page end at ${w}px: Tag1 links to ${r.link}`);
+    check(r.shown, `${theme} page end at ${w}px: credit line is not shown`);
+    check(r.lines === 1, `${theme} page end at ${w}px: credit takes ${r.lines} lines, not 1`);
     check(r.height < 60, `${theme} page end at ${w}px: credit line ${r.height}px high`);
     await ctx.close();
   }
@@ -149,6 +159,11 @@ for (const theme of ["light", "navy"]) {
     const label = `${theme} title page at ${v.w}x${v.h}${v.sidebar ? ", sidebar left open" : ""}`;
     const m = await measure(page, ".gb-hero .gb-lockup-link");
     verify(`${label}, hero`, m, { wordAllowed: true });
+    // The image the hero lockup draws decodes
+    if (theme === "light" && v.w === 1440 && !v.sidebar) {
+      const url = await page.evaluate(() => document.querySelector(".gb-hero .gb-lockup img")?.currentSrc);
+      check(url && (await decodes(page, url)).ok, `title page: hero lockup ${url} does not load`);
+    }
     if (m) {
       const edge = await page.evaluate(() => { const r = document.querySelector(".gb-hero .gb-lockup-link").getBoundingClientRect(); return { right: r.right + 6, vw: document.documentElement.clientWidth }; });
       check(edge.right <= edge.vw, `${label}: hero lockup and its focus ring end at ${edge.right}px, past the ${edge.vw}px screen`);
@@ -172,7 +187,10 @@ for (const theme of ["light", "navy"]) {
   const link = page.getByRole("link", { name: "Goose, a Tag1 Innovation, home", exact: true });
   check(await link.count() === 1, `docs page: ${await link.count()} links named "Goose, a Tag1 Innovation, home", not 1`);
   // The home page has one URL: no link on the page leads to index.html
-  const toIndex = await page.evaluate(() => [...document.querySelectorAll("a")].filter((a) => /\/index\.html$/.test(new URL(a.href).pathname)).map((a) => a.textContent.trim() || a.getAttribute("aria-label")));
+  const toIndex = await page.evaluate((index) => [...document.querySelectorAll("a")].filter((a) => {
+    const u = new URL(a.href);
+    return u.origin + u.pathname === index;
+  }).map((a) => a.textContent.trim() || a.getAttribute("aria-label")), `${BASE}/index.html`);
   check(toIndex.length === 0, `docs page: links to index.html, not the root: ${toIndex.join(", ")}`);
   // Keyboard: Tab from the top of the page reaches it first, with a visible focus ring, and Enter goes home
   await page.keyboard.press("Tab");
@@ -223,8 +241,7 @@ for (const w of [900, 559]) {
   await ctx.close();
 }
 
-// Every lockup image the Book draws decodes: the sidebar lockup in both
-// themes, and the title page hero
+// Decodes an image in the page: the lockups and the social preview must load, not only be named
 async function decodes(page, url) {
   return page.evaluate(async (url) => {
     const img = new Image();
@@ -236,18 +253,6 @@ async function decodes(page, url) {
     }
     return { ok: img.naturalWidth > 0 && img.naturalHeight > 0, w: img.naturalWidth, h: img.naturalHeight };
   }, url);
-}
-for (const theme of ["light", "navy"]) {
-  const { ctx, page } = await open({ theme, w: 1440, h: 900, path: "/controller/dashboard.html", sidebar: true });
-  const url = await page.evaluate(() => document.querySelector(".sidebar .gb-lockup-link img")?.currentSrc);
-  check(url && (await decodes(page, url)).ok, `${theme} sidebar: lockup ${url} does not load`);
-  await ctx.close();
-}
-{
-  const { ctx, page } = await open({ theme: "light", w: 1440, h: 900, path: "/" });
-  const url = await page.evaluate(() => document.querySelector(".gb-hero .gb-lockup img")?.currentSrc);
-  check(url && (await decodes(page, url)).ok, `title page: hero lockup ${url} does not load`);
-  await ctx.close();
 }
 
 // Read from disk: both lockups open index.html, not the folder

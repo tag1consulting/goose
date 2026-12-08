@@ -26,8 +26,8 @@
      credit line at the end of each docs page (theme/custom.css styles both); links to index.html
      go to the site root.
      mdBook's toc.js fills the sidebar while the page is parsed and scrolls it to the current
-     chapter; once the page is parsed, before it is first drawn, this script puts the lockup in
-     above the table of contents and keeps that chapter where it was. With JavaScript off none of
+     chapter; once the page is parsed (DOMContentLoaded, which a browser may draw before), this
+     script puts the lockup in above the table of contents and keeps that chapter where it was. With JavaScript off none of
      this runs: the sidebar is mdBook's toc.html frame, without the lockup, and pages end without
      the credit line. -->
 <script>

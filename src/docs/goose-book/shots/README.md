@@ -127,13 +127,14 @@ fails, naming each problem, when:
 - a lockup the sidebar or the title page hero draws does not load;
 - a lockup opened from disk (`file://`) leads to the Book's folder rather than its `index.html`;
 - a docs page still ends on a lockup, or does not end on the credit line, "Goose, a Tag1
-  Innovation", with Tag1 linking to tag1.com, at 1440px, 390px and 320px;
+  Innovation", shown on one line, with Tag1 linking to tag1.com, at 1440px, 390px and 320px;
 - the hero's Get started button is hidden, or not wholly in the first screen at 1440x900 or
   1280x800, with the sidebar closed or left open (the home page hides the sidebar);
 - Tab from the top of a docs page does not reach the sidebar lockup first, with a focus ring, or
   Enter there does not land at the top of the home page;
-- a docs page links to `index.html` rather than the site root, `index.html` does not carry exactly
-  one canonical link, to `https://www.goose.rs/`, or `title-page.html` does not redirect to `/`;
+- a docs page links to the Book's own `index.html` rather than the site root, `index.html` does
+  not carry exactly one canonical link, to `https://www.goose.rs/`, or `title-page.html` does not
+  redirect to `/`;
 - the title page hero prints with more padding than the other bands, on a 900px page or an
   A5 (559px) one, prints the dark lockup, or prints a URL after the lockup;
 - the favicon does not load, or the social preview in the build does not decode as a 1200x630
