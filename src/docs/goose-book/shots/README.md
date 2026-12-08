@@ -119,12 +119,14 @@ fails, naming each problem, when:
   "Goose, a Tag1 Innovation, home", with a pointer cursor, at any width from a 320px phone to a
   wide screen, or with the sidebar dragged narrow;
 - a lockup or word mark is clipped, or wider than its column;
-- the whole lockup shows with its TAG1 mark under 75px wide (in the sidebar, the word mark alone
-  should show there instead; the hero always shows the whole lockup);
+- the whole lockup shows with its TAG1 mark under 75px wide (the word mark alone should show
+  there instead), or the word mark shows alone where the whole lockup fits;
+- the hero lockup or its focus ring runs past the edge of the screen;
+- a lockup opened from disk (`file://`) leads to the Book's folder rather than its `index.html`;
 - a docs page still ends on a lockup, or does not end on the credit line, "Goose, a Tag1
   Innovation", with Tag1 linking to tag1.com;
-- the hero's Get started button is not wholly in the first screen at 1440x900 or 1280x800, with
-  the sidebar closed or open;
+- the hero's Get started button is hidden, or not wholly in the first screen at 1440x900 or
+  1280x800, with the sidebar closed or left open (the home page hides the sidebar);
 - Tab from the top of a docs page does not reach the sidebar lockup first, with a focus ring, or
   Enter there does not land at the top of the home page;
 - a docs page links to `index.html` rather than the site root, `index.html` does not carry exactly

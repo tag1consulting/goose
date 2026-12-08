@@ -838,7 +838,19 @@ html:not(.navy):not(.coal):not(.ayu) .content main .gb-band-blue a:where(:not(.g
 .gb-lockup-link:focus-visible,
 .content main .gb a.gb-lockup-link:focus-visible { outline: 2px solid var(--t1-orange); outline-offset: 4px; }
 
+/* Where a column is narrower than the artwork, the whole lockup would put the
+   TAG1 mark under 75px, so the link shows the word mark alone, scaled to the
+   column: the same file, unmodified, with the box ending under the word mark.
+   The sidebar and the hero's text column are both lockup containers. */
+@container lockup (width < 306.42px) {
+  .gb-lockup-link {
+    --lw: calc(100cqi / var(--lockup-art-w));
+    height: calc(var(--lw) * var(--lockup-word-h));
+  }
+}
+
 /* Hero: the lockup heads the text column, above the eyebrow and the headline */
+.gb-hero-text { container: lockup / inline-size; }
 .gb-hero .gb-lockup { margin: 0 0 2.4rem; line-height: 0; }
 .gb-hero .t1-eyebrow, .content .gb-hero .t1-eyebrow { margin: 0 0 1.2rem; line-height: 1.4; }
 .gb .gb-hero .gb-display { font-size: clamp(3.2rem, 3.7vw, 4.6rem); margin-bottom: 2rem; }
@@ -848,19 +860,9 @@ html:not(.navy):not(.coal):not(.ayu) .content main .gb-band-blue a:where(:not(.g
 /* Sidebar: the lockup heads the table of contents and scrolls with it. The
    sidebar is navy in both themes, so it always takes the dark colorway. It
    is 340px wide, room for the whole lockup; mdBook caps it at 80vw, so on a
-   phone let the overlay sidebar take 88vw to keep the whole lockup there.
-   Where the column is narrower than the artwork, the whole lockup would put
-   the TAG1 mark under 75px, so the link shows the word mark alone, scaled
-   to the column: the same file, unmodified, with the box ending under the
-   word mark. */
+   phone let the overlay sidebar take 88vw to keep the whole lockup there. */
 .sidebar .sidebar-scrollbox { container: lockup / inline-size; }
 .sidebar .gb-lockup-link { margin: 0.4rem 0 2rem; }
-@container lockup (width < 306.42px) {
-  .sidebar .gb-lockup-link {
-    --lw: calc(100cqi / var(--lockup-art-w));
-    height: calc(var(--lw) * var(--lockup-word-h));
-  }
-}
 @media (max-width: 480px) {
   :root { --sidebar-width: min(var(--sidebar-target-width), 88vw); }
   .sidebar .sidebar-scrollbox { padding-inline: 1.2rem; }

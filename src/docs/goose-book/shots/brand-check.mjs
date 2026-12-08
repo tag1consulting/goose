@@ -12,7 +12,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -29,13 +29,14 @@ const ART_W = (548.22 - 53) / FILE_W;          // the artwork, word mark to endo
 const ART_H = (246.54 - 50.76) / FILE_W;
 const WORD_H = (161.09 - 50.76) / FILE_W;      // the word mark alone
 const MIN_MARK = 75;
+const MIN_LW = MIN_MARK / MARK;                 // the file width that draws the mark at 75px
 
 const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".woff": "font/woff", ".woff2": "font/woff2", ".json": "application/json", ".txt": "text/plain" };
 const server = http.createServer((req, res) => {
   let p = decodeURIComponent(new URL(req.url, "http://x").pathname);
   if (p.endsWith("/")) p += "index.html";
   const file = path.join(ROOT, p);
-  if (!file.startsWith(ROOT) || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
+  if (!file.startsWith(ROOT + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { "Content-Type": TYPES[path.extname(file)] || "application/octet-stream" });
   fs.createReadStream(file).pipe(res);
 });
@@ -75,17 +76,20 @@ async function measure(page, selector) {
   }, selector);
 }
 
-function verify(label, m, { wordAllowed }) {
+// The whole lockup where its artwork fits the column, the word mark alone only where it does not
+function verify(label, m, { wordAllowed = false, href = `${BASE}/` } = {}) {
   check(m, `${label}: no lockup link`);
   if (!m) return;
   check(m.tag === "A", `${label}: the lockup is a ${m.tag}, not a link`);
-  check(m.href === `${BASE}/`, `${label}: links to ${m.href}, not the top of the home page`);
+  check(m.href === href, `${label}: links to ${m.href}, not the top of the home page`);
   check(m.name === "Goose, a Tag1 Innovation, home", `${label}: named "${m.name}"`);
   check(m.cursor === "pointer", `${label}: cursor ${m.cursor}`);
   check(m.display !== "none", `${label}: not shown`);
   if (m.display === "none") return;
   const full = Math.abs(m.height - m.size * ART_H) < 1;
   const word = Math.abs(m.height - m.size * WORD_H) < 1;
+  const fits = m.room >= MIN_LW * ART_W - 0.05;
+  if (fits) check(full, `${label}: the whole lockup fits its ${m.room}px column but does not show`);
   check(full || (wordAllowed && word), `${label}: neither the whole lockup${wordAllowed ? " nor the word mark" : ""} (height ${m.height}, image ${m.size})`);
   check(m.width >= m.size * ART_W - 0.5, `${label}: artwork clipped (box ${m.width}px, artwork ${(m.size * ART_W).toFixed(1)}px)`);
   check(m.width <= m.room + 0.5, `${label}: wider than its column (${m.width}px in ${m.room}px)`);
@@ -143,16 +147,30 @@ for (const theme of ["light", "navy"]) {
     check(r.height < 60, `${theme} page end at ${w}px: credit line ${r.height}px high`);
     await ctx.close();
   }
-  // Title page hero: the lockup links home, and Get started is in the first screen on a laptop, sidebar closed or open
-  for (const v of [{ w: 1440, h: 900 }, { w: 1280, h: 800 }, { w: 1440, h: 900, sidebar: true }, { w: 1280, h: 800, sidebar: true }]) {
+  // Title page hero: the lockup links home at every width, the word mark alone where the column is
+  // too narrow for the whole lockup; and Get started is in the first screen on a laptop. The home
+  // page hides the sidebar, so a sidebar left open on a docs page must not push the button down.
+  for (const v of [
+    { w: 1440, h: 900, fold: true }, { w: 1280, h: 800, fold: true }, { w: 1440, h: 900, sidebar: true, fold: true }, { w: 1280, h: 800, sidebar: true, fold: true },
+    { w: 960, h: 800 }, { w: 390, h: 844 }, { w: 360, h: 740 }, { w: 320, h: 640 },
+  ]) {
     const { ctx, page } = await open({ theme, w: v.w, h: v.h, path: "/", sidebar: v.sidebar ? true : false });
-    const label = `${theme} title page at ${v.w}x${v.h}${v.sidebar ? ", sidebar open" : ""}`;
-    verify(`${label}, hero`, await measure(page, ".gb-hero .gb-lockup-link"), { wordAllowed: false });
-    const b = await page.evaluate(() => {
-      const r = document.querySelector(".gb-hero .gb-btn").getBoundingClientRect();
-      return { top: r.top, bottom: r.bottom, vh: innerHeight };
-    });
-    check(b.top >= 0 && b.bottom <= b.vh, `${label}: Get started at ${b.top}px to ${b.bottom}px, not in the first ${b.vh}px`);
+    const label = `${theme} title page at ${v.w}x${v.h}${v.sidebar ? ", sidebar left open" : ""}`;
+    const m = await measure(page, ".gb-hero .gb-lockup-link");
+    verify(`${label}, hero`, m, { wordAllowed: true });
+    if (m) {
+      const edge = await page.evaluate(() => { const r = document.querySelector(".gb-hero .gb-lockup-link").getBoundingClientRect(); return { right: r.right + 6, vw: document.documentElement.clientWidth }; });
+      check(edge.right <= edge.vw, `${label}: hero lockup and its focus ring end at ${edge.right}px, past the ${edge.vw}px screen`);
+    }
+    if (v.fold) {
+      const b = await page.evaluate(() => {
+        const btn = document.querySelector(".gb-hero .gb-btn");
+        const r = btn.getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom, width: r.width, vh: innerHeight, visible: btn.checkVisibility({ visibilityProperty: true, opacityProperty: true }) };
+      });
+      check(b.visible && b.width > 0 && b.bottom > b.top, `${label}: Get started is not shown`);
+      check(b.top >= 0 && b.bottom <= b.vh, `${label}: Get started at ${b.top}px to ${b.bottom}px, not in the first ${b.vh}px`);
+    }
     await ctx.close();
   }
 }
@@ -203,7 +221,7 @@ for (const theme of ["light", "navy"]) {
       hero: [hero.paddingTop, hero.paddingBottom],
       band: [band.paddingTop, band.paddingBottom],
       img: getComputedStyle(document.querySelector(".gb-lockup img")).content,
-      after: document.querySelector(".gb-lockup-link") ? getComputedStyle(document.querySelector(".gb-lockup-link"), "::after").content : "no lockup link",
+      after: document.querySelector(".gb-hero .gb-lockup-link") ? getComputedStyle(document.querySelector(".gb-hero .gb-lockup-link"), "::after").content : "no lockup link",
     };
   });
   check(r.hero[0] === r.band[0] && r.hero[1] === r.band[1], `print: hero padding ${r.hero.join(" ")}, other bands ${r.band.join(" ")}`);
@@ -216,6 +234,21 @@ for (const theme of ["light", "navy"]) {
   const { ctx, page } = await open({ theme: "light", w: 559, h: 794, path: "/", media: "print" });
   const r = await page.evaluate(() => [getComputedStyle(document.querySelector(".gb-hero")).paddingTop, getComputedStyle(document.querySelector(".gb-band:not(.gb-hero)")).paddingTop]);
   check(r[0] === r[1], `print at A5 width: hero padding ${r[0]}, other bands ${r[1]}`);
+  await ctx.close();
+}
+
+// Read from disk: both lockups open index.html, not the folder
+{
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await ctx.addInitScript(() => localStorage.setItem("mdbook-sidebar", "visible"));
+  const page = await ctx.newPage();
+  const home = pathToFileURL(path.join(ROOT, "index.html")).href;
+  await page.goto(home, { waitUntil: "load" });
+  const hero = await page.evaluate(() => document.querySelector(".gb-hero .gb-lockup-link")?.href);
+  check(hero === home, `file: hero lockup links to ${hero}, not ${home}`);
+  await page.goto(pathToFileURL(path.join(ROOT, "controller/dashboard.html")).href, { waitUntil: "load" });
+  const side = await page.evaluate(() => document.querySelector(".sidebar .gb-lockup-link")?.href);
+  check(side === home, `file: sidebar lockup links to ${side}, not ${home}`);
   await ctx.close();
 }
 
