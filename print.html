@@ -20,13 +20,25 @@
             document.head.appendChild(s);
         })();
         </script>
+        <!-- Social preview: the Goose lockup, "Goose, a Tag1 Innovation", on navy (src/images/brand/goose-social.png). -->
+        <meta property="og:site_name" content="The Goose Book">
+        <meta property="og:type" content="website">
+        <meta property="og:title" content="The Goose Book">
+        <meta property="og:description" content="Goose is a load testing tool written in Rust and inspired by Locust.">
+        <meta property="og:image" content="https://www.goose.rs/images/brand/goose-social.png">
+        <meta property="og:image:width" content="1200">
+        <meta property="og:image:height" content="630">
+        <meta property="og:image:alt" content="Goose, a Tag1 Innovation">
+        <meta name="twitter:card" content="summary_large_image">
+        <meta name="twitter:image" content="https://www.goose.rs/images/brand/goose-social.png">
+        <meta name="twitter:image:alt" content="Goose, a Tag1 Innovation">
 
         <meta name="description" content="Goose is a load testing tool written in Rust and inspired by Locust.">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="theme-color" content="#ffffff">
 
-        <link rel="icon" href="favicon-ed256eae.svg">
-        <link rel="shortcut icon" href="favicon-0c69a905.png">
+        <link rel="icon" href="favicon-adc31da3.svg">
+        <link rel="shortcut icon" href="favicon-ac918f32.png">
         <link rel="stylesheet" href="css/variables-8adf115d.css">
         <link rel="stylesheet" href="css/general-e96d0476.css">
         <link rel="stylesheet" href="css/chrome-41f20a4d.css">
@@ -41,7 +53,7 @@
         <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="ayu-highlight-3fdfc3ac.css">
 
         <!-- Custom theme stylesheets -->
-        <link rel="stylesheet" href="theme/custom-38272dc2.css">
+        <link rel="stylesheet" href="theme/custom-bf32f668.css">
 
 
         <!-- Provide site root and default themes to javascript -->
@@ -49,7 +61,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-6b44be37.js";
+            window.path_to_searchindex_js = "searchindex-694aa4c5.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-ac509b99.js"></script>
@@ -194,9 +206,17 @@
                         <div class="gb">
 <section class="gb-band gb-band-navy gb-hero" id="what-is-goose">
 <div class="gb-inner">
-<div>
+<div class="gb-hero-brand">
+<!-- The Goose lockup, used as delivered (src/images/brand/). The hero is navy in both themes, so it
+     always takes the dark colorway. Keep it at least 372 px wide: the TAG1 mark inside it is then
+     75 px wide, the smallest the brand allows. -->
+<p class="gb-lockup"><img src="images/brand/Goose_DarkForkOrange_RGB.svg" alt="Goose, a Tag1 Innovation" width="601" height="299"></p>
+
 <h1 class="t1-eyebrow" id="the-goose-book" aria-label="The Goose Book, open source load testing in Rust">The Goose Book<span class="gb-eyebrow-more"><span class="gb-dot" aria-hidden="true"> · </span>open source load testing in Rust</span></h1>
 
+</div>
+
+<div class="gb-hero-text">
 <p class="gb-display">Have you ever been attacked by a goose?</p>
 
 <!-- The proof line quotes the benchmark in the latest Goose release post on the Tag1 blog.
@@ -209,8 +229,6 @@
 <a class="gb-btn" href="#getting-started"><span>Get started</span><span aria-hidden="true"></span></a>
 <a class="gb-link" href="#upgrading-from-018">Upgrading From 0.18</a>
 </div>
-
-<p class="gb-credit">Goose, a <svg viewbox="0 0 288 80" class="gb-tag1" role="img" aria-label="Tag1" focusable="false"><polygon points="4.5,18.8 26.3,18.8 26.3,74.4 52.2,74.4 56.5,60.2 42.7,60.2 42.7,18.8 64,18.8 64,5.2 4.5,5.2" /><polygon points="67.3,74.5 84.2,74.5 103.7,5.2 86.8,5.2" /><polygon points="104.9,5.2 124.2,74.5 141.1,74.5 121.9,5.2" /><polygon points="261.4,60.8 261.4,5.2 235.4,5.2 231.2,19.4 245,19.4 245,60.8 223.7,60.8 223.7,74.4 283.2,74.4 283.2,60.8" /><path d="M185.7,48.6H200v9.7c-4.6,2.3-9.7,3.3-14.8,3.1c-14.4,0-22.6-9.3-22.6-22.3c0-12.2,7.5-21.4,19.5-21.5c5.1-0.3,10.1,1.5,13.9,4.9l6-14.8c-6.1-3.3-13-4.9-19.9-4.7c-21.4,0-36.4,15.1-36.4,36.2c0,22.1,15.3,36.7,39.2,36.7c16.7,0,27.4-6.4,31.3-9.9V34.9h-24.8L185.7,48.6z" /></svg> Innovation</p>
 
 </div>
 
@@ -2686,6 +2704,7 @@ async fn measure_full_download(user: &amp;mut GooseUser) -&gt; TransactionResult
 <ul>
 <li>Each request opens a new connection: <a href="#read-every-response-body">Read every response body</a>.</li>
 <li>A request that should fail passes: <a href="#check-the-page-not-only-the-status-code">Check the page, not only the status code</a>.</li>
+<li>Goose uses more CPU than its requests explain: <a href="#compile-regular-expressions-once">Compile regular expressions once</a>.</li>
 <li>The machine running Goose is the limit: <a href="#check-that-goose-is-not-the-bottleneck">Check that Goose is not the bottleneck</a>.</li>
 <li>Requests fail to connect once you add users: <a href="#raise-the-open-file-limit">Raise the open file limit</a>.</li>
 <li>The reports are missing: <a href="#write-the-reports-and-keep-each-run">Write the reports, and keep each run</a>.</li>
@@ -2711,6 +2730,49 @@ async fn measure_full_download(user: &amp;mut GooseUser) -&gt; TransactionResult
 <p>Only an empty body is reliably safe to drop. Measured with 50 users against nginx, a dropped uncompressed body of 512 bytes cost a new connection on 11% of requests, 4 KiB on 23%, 16 KiB on 92%, and 64 KiB or more on every request, and from 256 KiB nearly every response was cut off before the server finished sending it; a dropped gzip compressed body kept its connection up to 512 bytes and lost it from 16 KiB. Bodies read to the end kept their connections at every size, about two per user: a request can start before the last connection is back in the pool and open a second one. Against Varnish, Goose’s Umami example, which dropped every image, stylesheet and script, opened a new connection for two thirds of its requests.</p>
 <p>Reading a body does not change the time Goose records for a request, which is the <a href="#response-times">time to first byte</a>, but the download counts toward the time of the transaction that reads it, and of its scenario. It also downloads every byte, and decompresses a gzip body, so the load generator does more work for each request.</p>
 <p>A server closes a connection that sits idle longer than its keep-alive timeout, and when it does so just as a user’s next request goes out on that connection, the request gets no response. A browser sends such a request once more on a new connection, and so does Goose: a GET, HEAD, PUT, DELETE, OPTIONS or TRACE request whose connection closes or is reset before the response head arrives is sent once more, and Goose records one request, with the second attempt’s result and the time of both attempts. A browser can see that none of the response arrived, and sends a POST again too. Goose can’t, so it never sends a POST or PATCH again, as repeating one may not be safe (<a href="https://www.rfc-editor.org/rfc/rfc9110#section-9.2.2">RFC 9110, section 9.2.2</a>), and it sends a request again even when the response stopped partway through its head. A timeout, a failure to connect, and any error after the response head arrived are never sent again. A run that sent requests again ends with a line such as <code>25 requests were sent again after the server closed a reused connection before responding</code>. A high count means the server’s keep-alive timeout is shorter than the test’s wait times, or close to them, so many requests go out just as the server closes their connection.</p>
+<h3 id="compile-regular-expressions-once"><a class="header" href="#compile-regular-expressions-once">Compile regular expressions once</a></h3>
+<p>A <code>Regex</code> built inside a transaction function is compiled again every time the function runs, and the cache it builds up while matching is thrown away with it. Compiling costs far more than matching: in the <a href="#umami-example">Umami example</a> it was about half of the CPU time Goose spent on each request, until each regex was compiled once. Keep each regex in a <code>std::sync::LazyLock</code> static (Rust 1.80 or later), which compiles it the first time it is used and shares it with every user, and add <code>regex</code> to your <code>Cargo.toml</code>:</p>
+<pre><code class="language-rust ignore">use goose::prelude::*;
+use regex::Regex;
+use std::sync::LazyLock;
+
+static FORM_BUILD_ID: LazyLock&lt;Regex&gt; =
+    LazyLock::new(|| Regex::new(r#"name="form_build_id" value=['"](.*?)['"]"#).unwrap());
+
+async fn login_page(user: &amp;mut GooseUser) -&gt; TransactionResult {
+    let goose = user.get("/user/login").await?;
+    if let Ok(response) = goose.response {
+        if let Ok(html) = response.text().await {
+            if let Some(form_build_id) = FORM_BUILD_ID.captures(&amp;html) {
+                let params = [("form_build_id", &amp;form_build_id[1])];
+                let _ = user.post_form("/user/login", &amp;params).await?.discard_body().await;
+            }
+        }
+    }
+    Ok(())
+}</code></pre>
+<p>When the pattern is built from an argument, compile it once for each value: keep the regexes in a map, and build one only for a value not seen before. Pass the value through <code>regex::escape</code>, so a form name such as <code>user[id]</code> matches itself and not a character class. The lock is held only to look a regex up, and cloning a <code>Regex</code> is cheap, as clones share the compiled program:</p>
+<pre><code class="language-rust ignore">use std::collections::HashMap;
+use std::sync::Mutex;
+
+fn form_value_regex(name: &amp;str) -&gt; Regex {
+    static BY_NAME: LazyLock&lt;Mutex&lt;HashMap&lt;String, Regex&gt;&gt;&gt; = LazyLock::new(Default::default);
+    let mut by_name = BY_NAME.lock().unwrap();
+    if let Some(re) = by_name.get(name) {
+        return re.clone();
+    }
+    let pattern = format!(r#"name="{}" value=['"](.*?)['"]"#, regex::escape(name));
+    let re = Regex::new(&amp;pattern).unwrap();
+    by_name.insert(name.to_string(), re.clone());
+    re
+}
+
+fn get_form_value(html: &amp;str, name: &amp;str) -&gt; Option&lt;String&gt; {
+    form_value_regex(name)
+        .captures(html)
+        .map(|value| value[1].to_string())
+}</code></pre>
+<p>When a test only ever asks for a few fixed values, a <code>LazyLock</code> static for each, as the Umami example’s <code>get_form_value</code> keeps for <code>form_build_id</code> and <code>form_token</code>, does the same without a lock.</p>
 <h3 id="name-requests-that-carry-an-id"><a class="header" href="#name-requests-that-carry-an-id">Name requests that carry an ID</a></h3>
 <p>Goose groups requests by name, and a request’s name is its path unless you give one. A test that requests <code>/node/1</code>, <code>/node/2</code> and so on gets a row for every node; one name for them all gives one row whose numbers cover every node.</p>
 <pre><code class="language-rust ignore">let path = format!("/node/{nid}");
@@ -6678,7 +6740,7 @@ async fn tcp_echo(user: &amp;mut GooseUser) -&gt; TransactionResult {
 <p>The load test began as a <a href="https://github.com/tag1consulting/drupal-loadtest/tree/206716d2bd3fdd199febba34a964117e1fd0fbde">JMeter testplan</a>, was converted to a <a href="https://github.com/tag1consulting/drupal-loadtest">Locust testplan</a>, and is now a <a href="https://github.com/tag1consulting/goose/blob/main/examples/drupal_memcache.rs">Goose testplan</a>.</p>
 <p>The Goose port is kept here as an example of a real load test.</p>
 <h2 id="details-3"><a class="header" href="#details-3">Details</a></h2>
-<p>The load test defines two scenarios. <code>AnonBrowsingUser</code> has a weight of 4 and <code>AuthBrowsingUser</code> a weight of 1, so four of every five users browse anonymously. Each scenario loads the front page (weight 15), a random node from <code>/node/1</code> to <code>/node/9999</code> (weight 10) and a random user profile from <code>/user/2</code> to <code>/user/5000</code> (weight 3); the authenticated scenario also posts comments (weight 3). The front page transaction then loads each image and script the page references whose path contains <code>/misc</code> or <code>/themes</code>, as requests named <code>static asset</code>. Transactions are named <code>(Anon) front page</code>, <code>(Auth) node page</code> and so on.</p>
+<p>The load test defines two scenarios. <code>AnonBrowsingUser</code> has a weight of 4 and <code>AuthBrowsingUser</code> a weight of 1, so four of every five users browse anonymously. Each scenario loads the front page (weight 15), a random node from <code>/node/1</code> to <code>/node/9999</code> (weight 10) and a random user profile from <code>/user/2</code> to <code>/user/5000</code> (weight 3); the authenticated scenario also posts comments (weight 3). The front page transaction then loads each image and script the page references whose path contains <code>/misc</code> or <code>/themes</code>, as requests named <code>static asset</code>. It reads the asset paths and form values with regular expressions, each compiled once and shared by every user; see <a href="#compile-regular-expressions-once">Compile regular expressions once</a>. Transactions are named <code>(Anon) front page</code>, <code>(Auth) node page</code> and so on.</p>
 <p>Users of the <code>AuthBrowsingUser</code> scenario log in once, when each starts:</p>
 <pre><code class="language-rust ignore">            scenario!("AuthBrowsingUser")
                 .set_weight(1)?
@@ -6743,6 +6805,16 @@ use goose::prelude::*;
 
 use rand::Rng;
 use regex::Regex;
+use std::sync::LazyLock;
+
+// Each regex is compiled once, on first use, and shared by every user.
+static SRC: LazyLock&lt;Regex&gt; = LazyLock::new(|| Regex::new(r#"src="(.*?)""#).unwrap());
+static FORM_BUILD_ID: LazyLock&lt;Regex&gt; =
+    LazyLock::new(|| Regex::new(r#"name="form_build_id" value=['"](.*?)['"]"#).unwrap());
+static FORM_TOKEN: LazyLock&lt;Regex&gt; =
+    LazyLock::new(|| Regex::new(r#"name="form_token" value=['"](.*?)['"]"#).unwrap());
+static FORM_ID: LazyLock&lt;Regex&gt; =
+    LazyLock::new(|| Regex::new(r#"name="form_id" value=['"](.*?)['"]"#).unwrap());
 
 #[tokio::main]
 async fn main() -&gt; Result&lt;(), GooseError&gt; {
@@ -6811,10 +6883,9 @@ async fn drupal_memcache_front_page(user: &amp;mut GooseUser) -&gt; TransactionR
             let headers = &amp;response.headers().clone();
             match response.text().await {
                 Ok(t) =&gt; {
-                    let re = Regex::new(r#"src="(.*?)""#).unwrap();
                     // Collect copy of URLs to run them async
                     let mut urls = Vec::new();
-                    for url in re.captures_iter(&amp;t) {
+                    for url in SRC.captures_iter(&amp;t) {
                         if url[1].contains("/misc") || url[1].contains("/themes") {
                             urls.push(url[1].to_string());
                         }
@@ -6889,8 +6960,7 @@ async fn drupal_memcache_login(user: &amp;mut GooseUser) -&gt; TransactionResult
             let headers = &amp;response.headers().clone();
             match response.text().await {
                 Ok(html) =&gt; {
-                    let re = Regex::new(r#"name="form_build_id" value=['"](.*?)['"]"#).unwrap();
-                    let form_build_id = match re.captures(&amp;html) {
+                    let form_build_id = match FORM_BUILD_ID.captures(&amp;html) {
                         Some(f) =&gt; f,
                         None =&gt; {
                             // This will automatically get written to the error log if enabled, and will
@@ -6960,8 +7030,7 @@ async fn drupal_memcache_post_comment(user: &amp;mut GooseUser) -&gt; Transactio
             match response.text().await {
                 Ok(html) =&gt; {
                     // Extract the form_build_id from the user login form.
-                    let re = Regex::new(r#"name="form_build_id" value=['"](.*?)['"]"#).unwrap();
-                    let form_build_id = match re.captures(&amp;html) {
+                    let form_build_id = match FORM_BUILD_ID.captures(&amp;html) {
                         Some(f) =&gt; f,
                         None =&gt; {
                             // This will automatically get written to the error log if enabled, and will
@@ -6975,8 +7044,7 @@ async fn drupal_memcache_post_comment(user: &amp;mut GooseUser) -&gt; Transactio
                         }
                     };
 
-                    let re = Regex::new(r#"name="form_token" value=['"](.*?)['"]"#).unwrap();
-                    let form_token = match re.captures(&amp;html) {
+                    let form_token = match FORM_TOKEN.captures(&amp;html) {
                         Some(f) =&gt; f,
                         None =&gt; {
                             // This will automatically get written to the error log if enabled, and will
@@ -6990,8 +7058,7 @@ async fn drupal_memcache_post_comment(user: &amp;mut GooseUser) -&gt; Transactio
                         }
                     };
 
-                    let re = Regex::new(r#"name="form_id" value=['"](.*?)['"]"#).unwrap();
-                    let form_id = match re.captures(&amp;html) {
+                    let form_id = match FORM_ID.captures(&amp;html) {
                         Some(f) =&gt; f,
                         None =&gt; {
                             // This will automatically get written to the error log if enabled, and will
@@ -7117,7 +7184,7 @@ async fn drupal_memcache_post_comment(user: &amp;mut GooseUser) -&gt; Transactio
 <p>The Scenarios table shows that with 50 users the weights 40, 9 and 1 give exactly 40, 9 and 1 users. The Transactions table goes on past the six English rows shown here to 19 rows in all: the rest of the English user’s, the Spanish user’s and the admin user’s. In the first 126 seconds of the run, the 50 users made 39,405 requests with none failed; 35,642 of them were the stylesheets, scripts and images the pages name, which the example requests under the names <code>static css</code>, <code>static js</code> and <code>static image</code>. With <code>-q</code> Goose does not print the dashboard’s address when it starts: open <code>http://127.0.0.1:5118</code> while the test runs. If that tab is still open when the run ends, Goose prints the address and waits for Ctrl-C.</p>
 <h2 id="overview-1"><a class="header" href="#overview-1">Overview</a></h2>
 <p>The Umami profile installs a sample food magazine site in English and Spanish, with articles, recipes, basic pages and several taxonomies. The example targets a stock Drupal 11.4 Umami site, left as the installer sets it up: CSS and JS aggregation on, and nothing enabled or changed. The example’s <a href="https://github.com/tag1consulting/goose/blob/main/examples/umami/README.md">README</a> shows one way to install it.</p>
-<p>The included example simulates three different types of users: an anonymous user browsing the site in English (scenario <code>Anonymous English user</code>, weight 40), an anonymous user browsing the site in Spanish (<code>Anonymous Spanish user</code>, weight 9), and an administrative user that logs into the site (<code>Admin user</code>, weight 1). The anonymous users load most of the site’s page types. The anonymous user browsing the site in English loads the front page, the About Umami basic page, the article listing and a random article, the recipe listing and a random recipe, a random node by node id, and a random term listing. The Spanish user does the same in Spanish, except loading a node by node id. The admin user logs in once, then loads the front page, the article listing, and edits and saves a random article. Goose counts any response that is not a 2xx as a failure. On each page the example also checks the HTML for the expected title and loads the stylesheets, scripts and images the page names, each once, under the request names <code>static css</code>, <code>static js</code> and <code>static image</code>. It finds them with aggregation on or off.</p>
+<p>The included example simulates three different types of users: an anonymous user browsing the site in English (scenario <code>Anonymous English user</code>, weight 40), an anonymous user browsing the site in Spanish (<code>Anonymous Spanish user</code>, weight 9), and an administrative user that logs into the site (<code>Admin user</code>, weight 1). The anonymous users load most of the site’s page types. The anonymous user browsing the site in English loads the front page, the About Umami basic page, the article listing and a random article, the recipe listing and a random recipe, a random node by node id, and a random term listing. The Spanish user does the same in Spanish, except loading a node by node id. The admin user logs in once, then loads the front page, the article listing, and edits and saves a random article. Goose counts any response that is not a 2xx as a failure. On each page the example also checks the HTML for the expected title and loads the stylesheets, scripts and images the page names, each once, under the request names <code>static css</code>, <code>static js</code> and <code>static image</code>. It finds them with aggregation on or off, with regular expressions each compiled once and shared by every user, as <a href="#compile-regular-expressions-once">Compile regular expressions once</a> explains.</p>
 <p>Earlier versions of the example also searched the site and sent its contact form. Drupal 11.4’s Umami installs neither node search nor the contact module, so those transactions were removed.</p>
 <p>On a freshly installed site the first seconds of a run fail, and the failures come from Drupal, not from the example. Drupal generates each image derivative on its first request, and while one request generates it, Drupal answers every other request for that image with <code>503 Service Unavailable</code>, <code>Retry-After: 3</code> (“Image generation in progress. Try again shortly.”); it also creates some cache tables on first use, and a request that races that creation can get a rare <code>500</code>. They stop once each page has been served: in three runs of 50 users against new sites, all of them came in the first 17 seconds. The run pictured above was against a site that had already served each page.</p>
 <p>To get a clean measurement, warm the site with one run you do not measure, such as <code>cargo run --release --example umami -- -H http://umami.example.com -u 50 -r 5 -t 3m</code>, then run the test you measure. Twice, a 3 minute run like that against a new site was followed by a run with 0 failures; a shorter one may be enough, but has not been checked. Do not count on the metrics reset once all users have started to hide the warm up: with <code>-u 50</code> and the default rate of one user a second it happened to leave all 30 failures of a new site out of the report, but with <code>-r 5</code> the report kept 54 of 188. The example’s <a href="https://github.com/tag1consulting/goose/blob/main/examples/umami/README.md">README</a> has the numbers.</p>

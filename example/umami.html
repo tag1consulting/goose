@@ -20,13 +20,25 @@
             document.head.appendChild(s);
         })();
         </script>
+        <!-- Social preview: the Goose lockup, "Goose, a Tag1 Innovation", on navy (src/images/brand/goose-social.png). -->
+        <meta property="og:site_name" content="The Goose Book">
+        <meta property="og:type" content="website">
+        <meta property="og:title" content="Umami - The Goose Book">
+        <meta property="og:description" content="Goose is a load testing tool written in Rust and inspired by Locust.">
+        <meta property="og:image" content="https://www.goose.rs/images/brand/goose-social.png">
+        <meta property="og:image:width" content="1200">
+        <meta property="og:image:height" content="630">
+        <meta property="og:image:alt" content="Goose, a Tag1 Innovation">
+        <meta name="twitter:card" content="summary_large_image">
+        <meta name="twitter:image" content="https://www.goose.rs/images/brand/goose-social.png">
+        <meta name="twitter:image:alt" content="Goose, a Tag1 Innovation">
 
         <meta name="description" content="Goose is a load testing tool written in Rust and inspired by Locust.">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="theme-color" content="#ffffff">
 
-        <link rel="icon" href="../favicon-ed256eae.svg">
-        <link rel="shortcut icon" href="../favicon-0c69a905.png">
+        <link rel="icon" href="../favicon-adc31da3.svg">
+        <link rel="shortcut icon" href="../favicon-ac918f32.png">
         <link rel="stylesheet" href="../css/variables-8adf115d.css">
         <link rel="stylesheet" href="../css/general-e96d0476.css">
         <link rel="stylesheet" href="../css/chrome-41f20a4d.css">
@@ -41,7 +53,7 @@
         <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../ayu-highlight-3fdfc3ac.css">
 
         <!-- Custom theme stylesheets -->
-        <link rel="stylesheet" href="../theme/custom-38272dc2.css">
+        <link rel="stylesheet" href="../theme/custom-bf32f668.css">
 
 
         <!-- Provide site root and default themes to javascript -->
@@ -49,7 +61,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-6b44be37.js";
+            window.path_to_searchindex_js = "../searchindex-694aa4c5.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-ac509b99.js"></script>
@@ -198,7 +210,7 @@
 <p>The Scenarios table shows that with 50 users the weights 40, 9 and 1 give exactly 40, 9 and 1 users. The Transactions table goes on past the six English rows shown here to 19 rows in all: the rest of the English user’s, the Spanish user’s and the admin user’s. In the first 126 seconds of the run, the 50 users made 39,405 requests with none failed; 35,642 of them were the stylesheets, scripts and images the pages name, which the example requests under the names <code>static css</code>, <code>static js</code> and <code>static image</code>. With <code>-q</code> Goose does not print the dashboard’s address when it starts: open <code>http://127.0.0.1:5118</code> while the test runs. If that tab is still open when the run ends, Goose prints the address and waits for Ctrl-C.</p>
 <h2 id="overview"><a class="header" href="#overview">Overview</a></h2>
 <p>The Umami profile installs a sample food magazine site in English and Spanish, with articles, recipes, basic pages and several taxonomies. The example targets a stock Drupal 11.4 Umami site, left as the installer sets it up: CSS and JS aggregation on, and nothing enabled or changed. The example’s <a href="https://github.com/tag1consulting/goose/blob/main/examples/umami/README.md">README</a> shows one way to install it.</p>
-<p>The included example simulates three different types of users: an anonymous user browsing the site in English (scenario <code>Anonymous English user</code>, weight 40), an anonymous user browsing the site in Spanish (<code>Anonymous Spanish user</code>, weight 9), and an administrative user that logs into the site (<code>Admin user</code>, weight 1). The anonymous users load most of the site’s page types. The anonymous user browsing the site in English loads the front page, the About Umami basic page, the article listing and a random article, the recipe listing and a random recipe, a random node by node id, and a random term listing. The Spanish user does the same in Spanish, except loading a node by node id. The admin user logs in once, then loads the front page, the article listing, and edits and saves a random article. Goose counts any response that is not a 2xx as a failure. On each page the example also checks the HTML for the expected title and loads the stylesheets, scripts and images the page names, each once, under the request names <code>static css</code>, <code>static js</code> and <code>static image</code>. It finds them with aggregation on or off.</p>
+<p>The included example simulates three different types of users: an anonymous user browsing the site in English (scenario <code>Anonymous English user</code>, weight 40), an anonymous user browsing the site in Spanish (<code>Anonymous Spanish user</code>, weight 9), and an administrative user that logs into the site (<code>Admin user</code>, weight 1). The anonymous users load most of the site’s page types. The anonymous user browsing the site in English loads the front page, the About Umami basic page, the article listing and a random article, the recipe listing and a random recipe, a random node by node id, and a random term listing. The Spanish user does the same in Spanish, except loading a node by node id. The admin user logs in once, then loads the front page, the article listing, and edits and saves a random article. Goose counts any response that is not a 2xx as a failure. On each page the example also checks the HTML for the expected title and loads the stylesheets, scripts and images the page names, each once, under the request names <code>static css</code>, <code>static js</code> and <code>static image</code>. It finds them with aggregation on or off, with regular expressions each compiled once and shared by every user, as <a href="../getting-started/tips.html#compile-regular-expressions-once">Compile regular expressions once</a> explains.</p>
 <p>Earlier versions of the example also searched the site and sent its contact form. Drupal 11.4’s Umami installs neither node search nor the contact module, so those transactions were removed.</p>
 <p>On a freshly installed site the first seconds of a run fail, and the failures come from Drupal, not from the example. Drupal generates each image derivative on its first request, and while one request generates it, Drupal answers every other request for that image with <code>503 Service Unavailable</code>, <code>Retry-After: 3</code> (“Image generation in progress. Try again shortly.”); it also creates some cache tables on first use, and a request that races that creation can get a rare <code>500</code>. They stop once each page has been served: in three runs of 50 users against new sites, all of them came in the first 17 seconds. The run pictured above was against a site that had already served each page.</p>
 <p>To get a clean measurement, warm the site with one run you do not measure, such as <code>cargo run --release --example umami -- -H http://umami.example.com -u 50 -r 5 -t 3m</code>, then run the test you measure. Twice, a 3 minute run like that against a new site was followed by a run with 0 failures; a shorter one may be enough, but has not been checked. Do not count on the metrics reset once all users have started to hide the warm up: with <code>-u 50</code> and the default rate of one user a second it happened to leave all 30 failures of a new site out of the report, but with <code>-r 5</code> the report kept 54 of 188. The example’s <a href="https://github.com/tag1consulting/goose/blob/main/examples/umami/README.md">README</a> has the numbers.</p>

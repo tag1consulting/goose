@@ -20,13 +20,25 @@
             document.head.appendChild(s);
         })();
         </script>
+        <!-- Social preview: the Goose lockup, "Goose, a Tag1 Innovation", on navy (src/images/brand/goose-social.png). -->
+        <meta property="og:site_name" content="The Goose Book">
+        <meta property="og:type" content="website">
+        <meta property="og:title" content="Drupal Memcache - The Goose Book">
+        <meta property="og:description" content="Goose is a load testing tool written in Rust and inspired by Locust.">
+        <meta property="og:image" content="https://www.goose.rs/images/brand/goose-social.png">
+        <meta property="og:image:width" content="1200">
+        <meta property="og:image:height" content="630">
+        <meta property="og:image:alt" content="Goose, a Tag1 Innovation">
+        <meta name="twitter:card" content="summary_large_image">
+        <meta name="twitter:image" content="https://www.goose.rs/images/brand/goose-social.png">
+        <meta name="twitter:image:alt" content="Goose, a Tag1 Innovation">
 
         <meta name="description" content="Goose is a load testing tool written in Rust and inspired by Locust.">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="theme-color" content="#ffffff">
 
-        <link rel="icon" href="../favicon-ed256eae.svg">
-        <link rel="shortcut icon" href="../favicon-0c69a905.png">
+        <link rel="icon" href="../favicon-adc31da3.svg">
+        <link rel="shortcut icon" href="../favicon-ac918f32.png">
         <link rel="stylesheet" href="../css/variables-8adf115d.css">
         <link rel="stylesheet" href="../css/general-e96d0476.css">
         <link rel="stylesheet" href="../css/chrome-41f20a4d.css">
@@ -41,7 +53,7 @@
         <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../ayu-highlight-3fdfc3ac.css">
 
         <!-- Custom theme stylesheets -->
-        <link rel="stylesheet" href="../theme/custom-38272dc2.css">
+        <link rel="stylesheet" href="../theme/custom-bf32f668.css">
 
 
         <!-- Provide site root and default themes to javascript -->
@@ -49,7 +61,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-6b44be37.js";
+            window.path_to_searchindex_js = "../searchindex-694aa4c5.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-ac509b99.js"></script>
@@ -199,7 +211,7 @@
 <p>The load test began as a <a href="https://github.com/tag1consulting/drupal-loadtest/tree/206716d2bd3fdd199febba34a964117e1fd0fbde">JMeter testplan</a>, was converted to a <a href="https://github.com/tag1consulting/drupal-loadtest">Locust testplan</a>, and is now a <a href="https://github.com/tag1consulting/goose/blob/main/examples/drupal_memcache.rs">Goose testplan</a>.</p>
 <p>The Goose port is kept here as an example of a real load test.</p>
 <h2 id="details"><a class="header" href="#details">Details</a></h2>
-<p>The load test defines two scenarios. <code>AnonBrowsingUser</code> has a weight of 4 and <code>AuthBrowsingUser</code> a weight of 1, so four of every five users browse anonymously. Each scenario loads the front page (weight 15), a random node from <code>/node/1</code> to <code>/node/9999</code> (weight 10) and a random user profile from <code>/user/2</code> to <code>/user/5000</code> (weight 3); the authenticated scenario also posts comments (weight 3). The front page transaction then loads each image and script the page references whose path contains <code>/misc</code> or <code>/themes</code>, as requests named <code>static asset</code>. Transactions are named <code>(Anon) front page</code>, <code>(Auth) node page</code> and so on.</p>
+<p>The load test defines two scenarios. <code>AnonBrowsingUser</code> has a weight of 4 and <code>AuthBrowsingUser</code> a weight of 1, so four of every five users browse anonymously. Each scenario loads the front page (weight 15), a random node from <code>/node/1</code> to <code>/node/9999</code> (weight 10) and a random user profile from <code>/user/2</code> to <code>/user/5000</code> (weight 3); the authenticated scenario also posts comments (weight 3). The front page transaction then loads each image and script the page references whose path contains <code>/misc</code> or <code>/themes</code>, as requests named <code>static asset</code>. It reads the asset paths and form values with regular expressions, each compiled once and shared by every user; see <a href="../getting-started/tips.html#compile-regular-expressions-once">Compile regular expressions once</a>. Transactions are named <code>(Anon) front page</code>, <code>(Auth) node page</code> and so on.</p>
 <p>Users of the <code>AuthBrowsingUser</code> scenario log in once, when each starts:</p>
 <pre><code class="language-rust ignore">            scenario!("AuthBrowsingUser")
                 .set_weight(1)?
@@ -264,6 +276,16 @@ use goose::prelude::*;
 
 use rand::Rng;
 use regex::Regex;
+use std::sync::LazyLock;
+
+// Each regex is compiled once, on first use, and shared by every user.
+static SRC: LazyLock&lt;Regex&gt; = LazyLock::new(|| Regex::new(r#"src="(.*?)""#).unwrap());
+static FORM_BUILD_ID: LazyLock&lt;Regex&gt; =
+    LazyLock::new(|| Regex::new(r#"name="form_build_id" value=['"](.*?)['"]"#).unwrap());
+static FORM_TOKEN: LazyLock&lt;Regex&gt; =
+    LazyLock::new(|| Regex::new(r#"name="form_token" value=['"](.*?)['"]"#).unwrap());
+static FORM_ID: LazyLock&lt;Regex&gt; =
+    LazyLock::new(|| Regex::new(r#"name="form_id" value=['"](.*?)['"]"#).unwrap());
 
 #[tokio::main]
 async fn main() -&gt; Result&lt;(), GooseError&gt; {
@@ -332,10 +354,9 @@ async fn drupal_memcache_front_page(user: &amp;mut GooseUser) -&gt; TransactionR
             let headers = &amp;response.headers().clone();
             match response.text().await {
                 Ok(t) =&gt; {
-                    let re = Regex::new(r#"src="(.*?)""#).unwrap();
                     // Collect copy of URLs to run them async
                     let mut urls = Vec::new();
-                    for url in re.captures_iter(&amp;t) {
+                    for url in SRC.captures_iter(&amp;t) {
                         if url[1].contains("/misc") || url[1].contains("/themes") {
                             urls.push(url[1].to_string());
                         }
@@ -410,8 +431,7 @@ async fn drupal_memcache_login(user: &amp;mut GooseUser) -&gt; TransactionResult
             let headers = &amp;response.headers().clone();
             match response.text().await {
                 Ok(html) =&gt; {
-                    let re = Regex::new(r#"name="form_build_id" value=['"](.*?)['"]"#).unwrap();
-                    let form_build_id = match re.captures(&amp;html) {
+                    let form_build_id = match FORM_BUILD_ID.captures(&amp;html) {
                         Some(f) =&gt; f,
                         None =&gt; {
                             // This will automatically get written to the error log if enabled, and will
@@ -481,8 +501,7 @@ async fn drupal_memcache_post_comment(user: &amp;mut GooseUser) -&gt; Transactio
             match response.text().await {
                 Ok(html) =&gt; {
                     // Extract the form_build_id from the user login form.
-                    let re = Regex::new(r#"name="form_build_id" value=['"](.*?)['"]"#).unwrap();
-                    let form_build_id = match re.captures(&amp;html) {
+                    let form_build_id = match FORM_BUILD_ID.captures(&amp;html) {
                         Some(f) =&gt; f,
                         None =&gt; {
                             // This will automatically get written to the error log if enabled, and will
@@ -496,8 +515,7 @@ async fn drupal_memcache_post_comment(user: &amp;mut GooseUser) -&gt; Transactio
                         }
                     };
 
-                    let re = Regex::new(r#"name="form_token" value=['"](.*?)['"]"#).unwrap();
-                    let form_token = match re.captures(&amp;html) {
+                    let form_token = match FORM_TOKEN.captures(&amp;html) {
                         Some(f) =&gt; f,
                         None =&gt; {
                             // This will automatically get written to the error log if enabled, and will
@@ -511,8 +529,7 @@ async fn drupal_memcache_post_comment(user: &amp;mut GooseUser) -&gt; Transactio
                         }
                     };
 
-                    let re = Regex::new(r#"name="form_id" value=['"](.*?)['"]"#).unwrap();
-                    let form_id = match re.captures(&amp;html) {
+                    let form_id = match FORM_ID.captures(&amp;html) {
                         Some(f) =&gt; f,
                         None =&gt; {
                             // This will automatically get written to the error log if enabled, and will

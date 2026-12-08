@@ -20,13 +20,25 @@
             document.head.appendChild(s);
         })();
         </script>
+        <!-- Social preview: the Goose lockup, "Goose, a Tag1 Innovation", on navy (src/images/brand/goose-social.png). -->
+        <meta property="og:site_name" content="The Goose Book">
+        <meta property="og:type" content="website">
+        <meta property="og:title" content="Tips - The Goose Book">
+        <meta property="og:description" content="Goose is a load testing tool written in Rust and inspired by Locust.">
+        <meta property="og:image" content="https://www.goose.rs/images/brand/goose-social.png">
+        <meta property="og:image:width" content="1200">
+        <meta property="og:image:height" content="630">
+        <meta property="og:image:alt" content="Goose, a Tag1 Innovation">
+        <meta name="twitter:card" content="summary_large_image">
+        <meta name="twitter:image" content="https://www.goose.rs/images/brand/goose-social.png">
+        <meta name="twitter:image:alt" content="Goose, a Tag1 Innovation">
 
         <meta name="description" content="Goose is a load testing tool written in Rust and inspired by Locust.">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="theme-color" content="#ffffff">
 
-        <link rel="icon" href="../favicon-ed256eae.svg">
-        <link rel="shortcut icon" href="../favicon-0c69a905.png">
+        <link rel="icon" href="../favicon-adc31da3.svg">
+        <link rel="shortcut icon" href="../favicon-ac918f32.png">
         <link rel="stylesheet" href="../css/variables-8adf115d.css">
         <link rel="stylesheet" href="../css/general-e96d0476.css">
         <link rel="stylesheet" href="../css/chrome-41f20a4d.css">
@@ -41,7 +53,7 @@
         <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../ayu-highlight-3fdfc3ac.css">
 
         <!-- Custom theme stylesheets -->
-        <link rel="stylesheet" href="../theme/custom-38272dc2.css">
+        <link rel="stylesheet" href="../theme/custom-bf32f668.css">
 
 
         <!-- Provide site root and default themes to javascript -->
@@ -49,7 +61,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-6b44be37.js";
+            window.path_to_searchindex_js = "../searchindex-694aa4c5.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-ac509b99.js"></script>
@@ -196,6 +208,7 @@
 <ul>
 <li>Each request opens a new connection: <a href="#read-every-response-body">Read every response body</a>.</li>
 <li>A request that should fail passes: <a href="#check-the-page-not-only-the-status-code">Check the page, not only the status code</a>.</li>
+<li>Goose uses more CPU than its requests explain: <a href="#compile-regular-expressions-once">Compile regular expressions once</a>.</li>
 <li>The machine running Goose is the limit: <a href="#check-that-goose-is-not-the-bottleneck">Check that Goose is not the bottleneck</a>.</li>
 <li>Requests fail to connect once you add users: <a href="#raise-the-open-file-limit">Raise the open file limit</a>.</li>
 <li>The reports are missing: <a href="#write-the-reports-and-keep-each-run">Write the reports, and keep each run</a>.</li>
@@ -221,6 +234,49 @@
 <p>Only an empty body is reliably safe to drop. Measured with 50 users against nginx, a dropped uncompressed body of 512 bytes cost a new connection on 11% of requests, 4 KiB on 23%, 16 KiB on 92%, and 64 KiB or more on every request, and from 256 KiB nearly every response was cut off before the server finished sending it; a dropped gzip compressed body kept its connection up to 512 bytes and lost it from 16 KiB. Bodies read to the end kept their connections at every size, about two per user: a request can start before the last connection is back in the pool and open a second one. Against Varnish, Goose’s Umami example, which dropped every image, stylesheet and script, opened a new connection for two thirds of its requests.</p>
 <p>Reading a body does not change the time Goose records for a request, which is the <a href="metrics.html#response-times">time to first byte</a>, but the download counts toward the time of the transaction that reads it, and of its scenario. It also downloads every byte, and decompresses a gzip body, so the load generator does more work for each request.</p>
 <p>A server closes a connection that sits idle longer than its keep-alive timeout, and when it does so just as a user’s next request goes out on that connection, the request gets no response. A browser sends such a request once more on a new connection, and so does Goose: a GET, HEAD, PUT, DELETE, OPTIONS or TRACE request whose connection closes or is reset before the response head arrives is sent once more, and Goose records one request, with the second attempt’s result and the time of both attempts. A browser can see that none of the response arrived, and sends a POST again too. Goose can’t, so it never sends a POST or PATCH again, as repeating one may not be safe (<a href="https://www.rfc-editor.org/rfc/rfc9110#section-9.2.2">RFC 9110, section 9.2.2</a>), and it sends a request again even when the response stopped partway through its head. A timeout, a failure to connect, and any error after the response head arrived are never sent again. A run that sent requests again ends with a line such as <code>25 requests were sent again after the server closed a reused connection before responding</code>. A high count means the server’s keep-alive timeout is shorter than the test’s wait times, or close to them, so many requests go out just as the server closes their connection.</p>
+<h3 id="compile-regular-expressions-once"><a class="header" href="#compile-regular-expressions-once">Compile regular expressions once</a></h3>
+<p>A <code>Regex</code> built inside a transaction function is compiled again every time the function runs, and the cache it builds up while matching is thrown away with it. Compiling costs far more than matching: in the <a href="../example/umami.html">Umami example</a> it was about half of the CPU time Goose spent on each request, until each regex was compiled once. Keep each regex in a <code>std::sync::LazyLock</code> static (Rust 1.80 or later), which compiles it the first time it is used and shares it with every user, and add <code>regex</code> to your <code>Cargo.toml</code>:</p>
+<pre><code class="language-rust ignore">use goose::prelude::*;
+use regex::Regex;
+use std::sync::LazyLock;
+
+static FORM_BUILD_ID: LazyLock&lt;Regex&gt; =
+    LazyLock::new(|| Regex::new(r#"name="form_build_id" value=['"](.*?)['"]"#).unwrap());
+
+async fn login_page(user: &amp;mut GooseUser) -&gt; TransactionResult {
+    let goose = user.get("/user/login").await?;
+    if let Ok(response) = goose.response {
+        if let Ok(html) = response.text().await {
+            if let Some(form_build_id) = FORM_BUILD_ID.captures(&amp;html) {
+                let params = [("form_build_id", &amp;form_build_id[1])];
+                let _ = user.post_form("/user/login", &amp;params).await?.discard_body().await;
+            }
+        }
+    }
+    Ok(())
+}</code></pre>
+<p>When the pattern is built from an argument, compile it once for each value: keep the regexes in a map, and build one only for a value not seen before. Pass the value through <code>regex::escape</code>, so a form name such as <code>user[id]</code> matches itself and not a character class. The lock is held only to look a regex up, and cloning a <code>Regex</code> is cheap, as clones share the compiled program:</p>
+<pre><code class="language-rust ignore">use std::collections::HashMap;
+use std::sync::Mutex;
+
+fn form_value_regex(name: &amp;str) -&gt; Regex {
+    static BY_NAME: LazyLock&lt;Mutex&lt;HashMap&lt;String, Regex&gt;&gt;&gt; = LazyLock::new(Default::default);
+    let mut by_name = BY_NAME.lock().unwrap();
+    if let Some(re) = by_name.get(name) {
+        return re.clone();
+    }
+    let pattern = format!(r#"name="{}" value=['"](.*?)['"]"#, regex::escape(name));
+    let re = Regex::new(&amp;pattern).unwrap();
+    by_name.insert(name.to_string(), re.clone());
+    re
+}
+
+fn get_form_value(html: &amp;str, name: &amp;str) -&gt; Option&lt;String&gt; {
+    form_value_regex(name)
+        .captures(html)
+        .map(|value| value[1].to_string())
+}</code></pre>
+<p>When a test only ever asks for a few fixed values, a <code>LazyLock</code> static for each, as the Umami example’s <code>get_form_value</code> keeps for <code>form_build_id</code> and <code>form_token</code>, does the same without a lock.</p>
 <h3 id="name-requests-that-carry-an-id"><a class="header" href="#name-requests-that-carry-an-id">Name requests that carry an ID</a></h3>
 <p>Goose groups requests by name, and a request’s name is its path unless you give one. A test that requests <code>/node/1</code>, <code>/node/2</code> and so on gets a row for every node; one name for them all gives one row whose numbers cover every node.</p>
 <pre><code class="language-rust ignore">let path = format!("/node/{nid}");
