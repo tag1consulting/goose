@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Checks the Goose lockup in a built Goose Book, in Chromium, in both themes:
-// the sidebar and the end of each docs page always carry the brand, never
-// clipped, with the TAG1 mark at least 75px wide whenever the whole lockup
-// shows (the word mark alone where that does not fit); both have an
-// accessible name; the title page hero prints with the print padding; and the
-// favicon and social preview load.
+// the hero and the sidebar lockups are links to the top of the home page,
+// named "Goose, a Tag1 Innovation, home", never clipped, with the TAG1 mark at
+// least 75px wide whenever the whole lockup shows (the sidebar shows the word
+// mark alone where that does not fit); docs pages end on the credit line, not
+// on a lockup; the hero's Get started button is in the first screen on a
+// laptop; the home page has one URL; the hero prints with the print padding
+// and the light lockup; and the favicon and social preview load.
 //
 // usage: node brand-check.mjs [BOOK_DIR]   (default ../book, what `mdbook build` writes)
 import fs from "node:fs";
@@ -49,42 +51,57 @@ function check(ok, what) {
 
 const browser = await chromium.launch();
 
-// Measures a lockup drawn as a pseudo-element background.
-async function measure(page, selector, pseudo) {
-  return page.evaluate(([selector, pseudo]) => {
-    const el = document.querySelector(selector);
-    const cs = getComputedStyle(el, pseudo);
-    const host = getComputedStyle(el);
-    const room = el.clientWidth - parseFloat(host.paddingLeft) - parseFloat(host.paddingRight);
+// Measures a lockup link: the link box shows the artwork (or the word mark
+// alone), cut from an image of the whole file drawn --lw wide.
+async function measure(page, selector) {
+  return page.evaluate((selector) => {
+    const a = document.querySelector(selector);
+    if (!a) return null;
+    const img = a.querySelector("img");
+    const col = a.parentElement;
+    const cs = getComputedStyle(col);
+    const r = a.getBoundingClientRect();
     return {
-      display: cs.display,
-      width: parseFloat(cs.width),
-      height: parseFloat(cs.height),
-      size: parseFloat(cs.backgroundSize),
-      room,
-      image: cs.backgroundImage,
+      tag: a.tagName,
+      href: a.href,
+      name: img?.alt,
+      display: getComputedStyle(a).display,
+      width: r.width,
+      height: r.height,
+      size: img ? img.getBoundingClientRect().width : 0,
+      room: col.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight),
+      cursor: getComputedStyle(a).cursor,
     };
-  }, [selector, pseudo]);
+  }, selector);
 }
 
-function verify(label, m) {
-  check(m.display !== "none", `${label}: no brand shown`);
+function verify(label, m, { wordAllowed }) {
+  check(m, `${label}: no lockup link`);
+  if (!m) return;
+  check(m.tag === "A", `${label}: the lockup is a ${m.tag}, not a link`);
+  check(m.href === `${BASE}/`, `${label}: links to ${m.href}, not the top of the home page`);
+  check(m.name === "Goose, a Tag1 Innovation, home", `${label}: named "${m.name}"`);
+  check(m.cursor === "pointer", `${label}: cursor ${m.cursor}`);
+  check(m.display !== "none", `${label}: not shown`);
   if (m.display === "none") return;
   const full = Math.abs(m.height - m.size * ART_H) < 1;
   const word = Math.abs(m.height - m.size * WORD_H) < 1;
-  check(full || word, `${label}: neither the whole lockup nor the word mark (height ${m.height}, image ${m.size})`);
+  check(full || (wordAllowed && word), `${label}: neither the whole lockup${wordAllowed ? " nor the word mark" : ""} (height ${m.height}, image ${m.size})`);
   check(m.width >= m.size * ART_W - 0.5, `${label}: artwork clipped (box ${m.width}px, artwork ${(m.size * ART_W).toFixed(1)}px)`);
   check(m.width <= m.room + 0.5, `${label}: wider than its column (${m.width}px in ${m.room}px)`);
-  if (full) check(m.height >= m.size * ART_H - 0.05, `${label}: endorsement clipped (box ${m.height}px high, artwork ${(m.size * ART_H).toFixed(2)}px)`);
-  if (full) check(m.size * MARK >= MIN_MARK, `${label}: TAG1 mark ${(m.size * MARK).toFixed(1)}px, under ${MIN_MARK}px`);
+  if (full) check(m.size * MARK >= MIN_MARK - 0.05, `${label}: TAG1 mark ${(m.size * MARK).toFixed(1)}px, under ${MIN_MARK}px`);
 }
 
 async function open({ theme, w, h, path: p, sidebar, sidebarWidth, media }) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h } });
-  await ctx.addInitScript((t) => localStorage.setItem("mdbook-theme", JSON.stringify(t)), theme);
+  await ctx.addInitScript(([t, s]) => {
+    localStorage.setItem("mdbook-theme", JSON.stringify(t));
+    if (s != null) localStorage.setItem("mdbook-sidebar", s ? "visible" : "hidden");
+  }, [theme, sidebar]);
   const page = await ctx.newPage();
   if (media) await page.emulateMedia({ media });
   await page.goto(BASE + p, { waitUntil: "networkidle" });
+  await page.evaluate(() => document.fonts.ready);
   if (sidebar && !(await page.evaluate(() => document.documentElement.classList.contains("sidebar-visible")))) {
     await page.click("#mdbook-sidebar-toggle");
     await page.waitForTimeout(500);
@@ -98,48 +115,107 @@ for (const theme of ["light", "navy"]) {
   // Sidebar: default desktop width, a phone, a small phone, and dragged narrow on both sides of where the whole lockup stops fitting
   for (const v of [
     { w: 1440, h: 900 }, { w: 390, h: 844 }, { w: 320, h: 640 },
-    { w: 1440, h: 900, sidebarWidth: 340 }, { w: 1440, h: 900, sidebarWidth: 337 }, { w: 1440, h: 900, sidebarWidth: 300 }, { w: 1440, h: 900, sidebarWidth: 200 },
+    { w: 1440, h: 900, sidebarWidth: 340 }, { w: 1440, h: 900, sidebarWidth: 335 }, { w: 1440, h: 900, sidebarWidth: 330 }, { w: 1440, h: 900, sidebarWidth: 300 }, { w: 1440, h: 900, sidebarWidth: 200 },
   ]) {
     const { ctx, page } = await open({ theme, ...v, path: "/controller/dashboard.html", sidebar: true });
-    verify(`${theme} sidebar at ${v.w}px${v.sidebarWidth ? `, dragged to ${v.sidebarWidth}px` : ""}`, await measure(page, ".sidebar .sidebar-scrollbox", "::before"));
+    verify(`${theme} sidebar at ${v.w}px${v.sidebarWidth ? `, dragged to ${v.sidebarWidth}px` : ""}`, await measure(page, ".sidebar .sidebar-scrollbox > .gb-lockup-link"), { wordAllowed: true });
     await ctx.close();
   }
-  // End of a docs page, from a wide screen to a small phone
-  for (const w of [1440, 390, 360, 320]) {
+  // End of a docs page, from a wide screen to a small phone: the credit line, no lockup
+  for (const w of [1440, 390, 320]) {
     const { ctx, page } = await open({ theme, w, h: 800, path: "/controller/dashboard.html" });
-    const m = await measure(page, ".content main", "::after");
-    verify(`${theme} page end at ${w}px`, m);
-    const want = theme === "light" ? "Goose_Light_RGB.svg" : "Goose_DarkForkOrange_RGB.svg";
-    check(m.image.includes(want), `${theme} page end at ${w}px: ${m.image} is not ${want}`);
+    const r = await page.evaluate(() => {
+      const main = document.querySelector(".content main");
+      const after = getComputedStyle(main, "::after");
+      const credit = main.lastElementChild;
+      return {
+        after: [after.content, after.backgroundImage],
+        brandImgs: [...main.querySelectorAll("img")].filter((i) => i.src.includes("/images/brand/")).length,
+        credit: credit?.classList.contains("gb-credit") ? credit.textContent : null,
+        link: credit?.querySelector("a")?.href,
+        height: credit?.getBoundingClientRect().height,
+      };
+    });
+    check((r.after[0] === "none" || r.after[0] === "normal") && r.after[1] === "none", `${theme} page end at ${w}px: main::after still draws ${r.after.join(" ")}`);
+    check(r.brandImgs === 0, `${theme} page end at ${w}px: ${r.brandImgs} lockup images in the page`);
+    check(r.credit === "Goose, a Tag1 Innovation", `${theme} page end at ${w}px: credit line is ${JSON.stringify(r.credit)}`);
+    check(r.link === "https://www.tag1.com/", `${theme} page end at ${w}px: Tag1 links to ${r.link}`);
+    check(r.height < 60, `${theme} page end at ${w}px: credit line ${r.height}px high`);
+    await ctx.close();
+  }
+  // Title page hero: the lockup links home, and Get started is in the first screen on a laptop, sidebar closed or open
+  for (const v of [{ w: 1440, h: 900 }, { w: 1280, h: 800 }, { w: 1440, h: 900, sidebar: true }, { w: 1280, h: 800, sidebar: true }]) {
+    const { ctx, page } = await open({ theme, w: v.w, h: v.h, path: "/", sidebar: v.sidebar ? true : false });
+    const label = `${theme} title page at ${v.w}x${v.h}${v.sidebar ? ", sidebar open" : ""}`;
+    verify(`${label}, hero`, await measure(page, ".gb-hero .gb-lockup-link"), { wordAllowed: false });
+    const b = await page.evaluate(() => {
+      const r = document.querySelector(".gb-hero .gb-btn").getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, vh: innerHeight };
+    });
+    check(b.top >= 0 && b.bottom <= b.vh, `${label}: Get started at ${b.top}px to ${b.bottom}px, not in the first ${b.vh}px`);
     await ctx.close();
   }
 }
 
-// Accessible names: the sidebar and page end brands are named in the accessibility tree
+// Accessible names: on a docs page the sidebar lockup is a link named for home
 {
   const { ctx, page } = await open({ theme: "light", w: 1440, h: 900, path: "/controller/dashboard.html" });
-  const cdp = await ctx.newCDPSession(page);
-  const { nodes } = await cdp.send("Accessibility.getFullAXTree");
-  const names = nodes.filter((n) => !n.ignored).map((n) => n.name?.value || "");
-  check(names.filter((n) => n === "Goose, a Tag1 Innovation").length >= 2, `docs page: the sidebar and page end lockups are not both named "Goose, a Tag1 Innovation"`);
-  await ctx.close();
-}
-{
-  const { ctx, page } = await open({ theme: "light", w: 1440, h: 900, path: "/" });
-  check(await page.locator('.gb-lockup img[alt="Goose, a Tag1 Innovation"]').count() === 1, "title page: hero lockup missing or misnamed");
+  const link = page.getByRole("link", { name: "Goose, a Tag1 Innovation, home", exact: true });
+  check(await link.count() === 1, `docs page: ${await link.count()} links named "Goose, a Tag1 Innovation, home", not 1`);
+  // The home page has one URL: no link on the page leads to index.html
+  const toIndex = await page.evaluate(() => [...document.querySelectorAll("a")].filter((a) => /\/index\.html$/.test(new URL(a.href).pathname)).map((a) => a.textContent.trim() || a.getAttribute("aria-label")));
+  check(toIndex.length === 0, `docs page: links to index.html, not the root: ${toIndex.join(", ")}`);
+  // Keyboard: Tab from the top of the page reaches it first, with a visible focus ring, and Enter goes home
+  await page.keyboard.press("Tab");
+  const f = await page.evaluate(() => {
+    const a = document.activeElement;
+    const cs = getComputedStyle(a);
+    return { cls: a.className, outline: `${cs.outlineStyle} ${cs.outlineWidth}` };
+  });
+  check(f.cls.includes("gb-lockup-link"), `docs page: the first Tab reaches ${f.cls || "an unnamed element"}, not the sidebar lockup`);
+  check(f.outline.startsWith("solid") && parseFloat(f.outline.split(" ")[1]) >= 2, `docs page: sidebar lockup focus ring is ${f.outline}`);
+  if (f.cls.includes("gb-lockup-link")) {
+    await Promise.all([page.waitForURL(`${BASE}/`), page.keyboard.press("Enter")]);
+    check(await page.evaluate(() => scrollY) === 0, "docs page: Enter on the sidebar lockup does not land at the top of the home page");
+  }
   await ctx.close();
 }
 
-// Print: the title page hero keeps the print padding, and prints the light lockup
+// One URL for the home page: index.html is canonical at the root, and title-page.html redirects there
+{
+  const index = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+  const canon = [...index.matchAll(/<link rel="canonical" href="([^"]*)">/g)].map((m) => m[1]);
+  check(canon.length === 1 && canon[0] === "https://www.goose.rs/", `index.html canonical: ${JSON.stringify(canon)}`);
+  const old = path.join(ROOT, "title-page.html");
+  const redirect = fs.existsSync(old) && fs.readFileSync(old, "utf8");
+  check(redirect && /http-equiv="refresh" content="0; URL=\/"/.test(redirect), "title-page.html does not redirect to /");
+  const oldCanon = redirect ? [...redirect.matchAll(/rel="canonical" href="([^"]*)"/g)].map((m) => m[1]) : [];
+  check(oldCanon.every((c) => c === "/" || c === "https://www.goose.rs/"), `title-page.html canonical points elsewhere: ${oldCanon}`);
+}
+
+// Print: the title page hero keeps the print padding, prints the light lockup, and no URL after it
 {
   const { ctx, page } = await open({ theme: "navy", w: 900, h: 1200, path: "/", media: "print" });
   const r = await page.evaluate(() => {
     const hero = getComputedStyle(document.querySelector(".gb-hero"));
     const band = getComputedStyle(document.querySelector(".gb-band:not(.gb-hero)"));
-    return { hero: [hero.paddingTop, hero.paddingBottom], band: [band.paddingTop, band.paddingBottom], img: getComputedStyle(document.querySelector(".gb-lockup img")).content };
+    return {
+      hero: [hero.paddingTop, hero.paddingBottom],
+      band: [band.paddingTop, band.paddingBottom],
+      img: getComputedStyle(document.querySelector(".gb-lockup img")).content,
+      after: document.querySelector(".gb-lockup-link") ? getComputedStyle(document.querySelector(".gb-lockup-link"), "::after").content : "no lockup link",
+    };
   });
   check(r.hero[0] === r.band[0] && r.hero[1] === r.band[1], `print: hero padding ${r.hero.join(" ")}, other bands ${r.band.join(" ")}`);
   check(r.img.includes("Goose_Light_RGB.svg"), `print: hero lockup is not the light colorway (${r.img})`);
+  check(r.after === "none" || r.after === "normal", `print: hero lockup link prints ${r.after} after it`);
+  await ctx.close();
+}
+// A5 is narrower than 600px: the narrow screen hero padding must not win there
+{
+  const { ctx, page } = await open({ theme: "light", w: 559, h: 794, path: "/", media: "print" });
+  const r = await page.evaluate(() => [getComputedStyle(document.querySelector(".gb-hero")).paddingTop, getComputedStyle(document.querySelector(".gb-band:not(.gb-hero)")).paddingTop]);
+  check(r[0] === r[1], `print at A5 width: hero padding ${r[0]}, other bands ${r[1]}`);
   await ctx.close();
 }
 

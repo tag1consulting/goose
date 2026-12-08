@@ -14,3 +14,8 @@ default-theme = "light"
 preferred-dark-theme = "navy"
 git-repository-url = "https://github.com/tag1consulting/goose"
 canonical-site-url = "https://www.goose.rs/"
+
+# The home page has one URL, https://www.goose.rs/. Its source was title-page.md
+# until December 2026, and mdBook wrote it twice, to title-page.html and index.html.
+[output.html.redirect]
+"/title-page.html" = "/"
