@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.19.3-dev
+## 0.19.3 December 11, 2026
 
  - [#875](https://github.com/tag1consulting/goose/pull/875) the Goose Book's lockup takes you home without taking the first screen: the title page hero puts it at the head of the text column at its smallest size, so the Get started button shows in the first screen of a laptop; the hero and sidebar lockups are links to the top of the home page; docs pages end on a one line credit in place of the lockup; the home page has one URL, `https://www.goose.rs/`, with `title-page.html` redirecting there; and an A5 print of the title page keeps the print padding
  - [#873](https://github.com/tag1consulting/goose/pull/873) the Goose Book carries the "Goose, a Tag1 Innovation" lockup: the title page hero opens on it in place of the small text credit, the sidebar heads every docs page with it and every docs page ends on it, in the light or dark colorway (the word mark alone where a column is too narrow for the whole lockup), the favicon shows the word mark on navy, and a new 1200x630 social preview shows the lockup on navy; docs screenshots sit in a matted frame with a caption tied to the image, in both themes
