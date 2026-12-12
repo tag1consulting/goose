@@ -120,7 +120,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-fa26824f.js";
+            window.path_to_searchindex_js = "searchindex-644b9202.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-c303c570.js"></script>
@@ -666,9 +666,9 @@ tokio = "^1"
      Locking 253 packages to highest Rust 1.99.0 compatible versions
       Adding generic-array v0.14.7 (available: v0.14.9)
  Downloading crates ...
-  Downloaded goose v0.19.2
+  Downloaded goose v0.19.3
       ...
-   Compiling goose v0.19.2
+   Compiling goose v0.19.3
    Compiling loadtest v0.1.0 (/home/you/loadtest)
     Finished `dev` profile [unoptimized + debuginfo] target(s) in 27.70s
      Running `target/debug/loadtest`
@@ -952,7 +952,7 @@ All 18 users launched.
  Canceling:   2026-10-28 18:14:05 - 2026-10-28 18:14:05 (00:00:00, 0 &lt;- 18)
 
  Target host: http://localhost:19060/
- goose v0.19.2
+ goose v0.19.3
  ------------------------------------------------------------------------------
 </code></pre>
 <p>Because Ctrl-C stopped this run, the overview lists its Decrease phase as Canceling; a run that ends at its <code>-t</code> time lists it as Decreasing. The log lines in the run above carry UTC times; the plan overview uses local time, an hour ahead on this machine.</p>
@@ -962,8 +962,8 @@ All 18 users launched.
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="run-time-options"><a class="header" href="#run-time-options">Run-Time Options</a></h1>
 <p>Every Goose load test takes the run-time options below. Three of them need a crate feature: <code>--pdf-scale</code> and <code>--pdf-timeout</code> exist only when Goose is built with <code>pdf-reports</code>, and <code>--dashboard</code> is refused unless Goose is built with <code>dashboard</code>. <code>-h</code> prints a summary of each one, and <code>--help</code> prints the full reference: what each option does, its default, the values it takes, the options it works with or excludes, an example, and the <code>GooseDefault</code> that sets it in code, where they apply. To see the summary for your own load test, run <code>cargo run --release -- -h</code> in its folder, or <code>cargo run --release --example simple -- -h</code> in a checkout of Goose.</p>
-<p>The help on this page is from Goose 0.19.2. When you run <code>-h</code> yourself, its first line names the version of Goose your load test was built with, and <code>-V</code> (<code>--version</code>) prints the library’s name and version, such as <code>goose 0.19.2</code>. The output below comes from a build with the <code>pdf-reports</code> feature:</p>
-<pre><code class="language-text">Goose 0.19.2: an HTTP(S) load testing tool written in Rust
+<p>The help on this page is from Goose 0.19.3. When you run <code>-h</code> yourself, its first line names the version of Goose your load test was built with, and <code>-V</code> (<code>--version</code>) prints the library’s name and version, such as <code>goose 0.19.3</code>. The output below comes from a build with the <code>pdf-reports</code> feature:</p>
+<pre><code class="language-text">Goose 0.19.3: an HTTP(S) load testing tool written in Rust
 
 Usage: loadtest [OPTIONS]
 
@@ -1125,7 +1125,7 @@ https://www.goose.rs/getting-started/runtime-options.html
 <p><code>--no-websocket</code> is not in the help: the WebSocket Controller is off unless <code>--websocket</code> turns it on, and a command line from Goose 0.18 that still passes <code>--no-websocket</code> runs with a warning. <a href="#upgrading-from-018">Upgrading From 0.18</a> lists every option that was removed or now behaves differently.</p>
 <h2 id="full-reference"><a class="header" href="#full-reference">Full reference</a></h2>
 <p><code>cargo run --release -- --help</code> prints:</p>
-<pre><code class="language-text">Goose 0.19.2: an HTTP(S) load testing tool written in Rust
+<pre><code class="language-text">Goose 0.19.3: an HTTP(S) load testing tool written in Rust
 
 Usage: loadtest [OPTIONS]
 
@@ -2622,7 +2622,7 @@ gzip -dc goose-runs/*/requests.json.gz | head
 <pre><code class="language-bash">jq 'map_values(if type == "array" then "\(length) rows" elif type == "object" then "{\(keys | length) keys}" else . end)' report.json
 </code></pre>
 <pre><code class="language-json">{
-  "goose_version": "0.19.2",
+  "goose_version": "0.19.3",
   "test": "umami",
   "started": "2026-10-28T16:59:19Z",
   "ended": "2026-10-28T17:02:30Z",
@@ -4077,7 +4077,7 @@ Trying 127.0.0.1...
 Connected to localhost.
 Escape character is '^]'.
 goose&gt; ?
-goose 0.19.2 controller commands:
+goose 0.19.3 controller commands:
 help               this help
 exit               exit controller
 
@@ -6309,7 +6309,7 @@ let _ = user.post_graphql("/api/graphql", &amp;query).await?.discard_body().awai
  Decreasing:  2026-10-26 20:53:55 - 2026-10-26 20:53:55 (00:00:00, 0 &lt;- 5)
 
  Target host: http://localhost:8080/
- goose v0.19.2
+ goose v0.19.3
  ------------------------------------------------------------------------------
 </code></pre>
 <h3 id="key-observations"><a class="header" href="#key-observations">Key Observations</a></h3>
